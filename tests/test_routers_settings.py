@@ -126,11 +126,14 @@ def test_garmin_connect_success_saves_token(client, crypto_key, monkeypatch):
         "garmin_email": "g@example.com", "garmin_password": "garminpass",
     })
 
+    seen = []
+
     class FakeProvider:
         new_token = "fresh-token"
+        interactive = False
 
         def login(self):
-            pass
+            seen.append(self.interactive)
 
     from app.routers import settings as settings_router
     monkeypatch.setattr(
@@ -139,6 +142,7 @@ def test_garmin_connect_success_saves_token(client, crypto_key, monkeypatch):
 
     r = c.post("/settings/garmin-connect", follow_redirects=False)
     assert r.headers["location"] == "/settings?garmin=ok"
+    assert seen == [True]   # the button bypasses the background login hold-off
 
     from app.core import crypto
 
@@ -272,3 +276,37 @@ def test_settings_personal_key_untouched_when_blank_and_cleared_on_request(
 def test_settings_page_shows_personal_key_field(auth_client):
     r = auth_client.get("/settings")
     assert 'name="garmin_personal_key"' in r.text
+
+
+
+def test_settings_resubmitting_the_same_garmin_password_keeps_the_session(client, crypto_key):
+    """A browser autofilling the Garmin password field with the stored value must not wipe
+    a working session (2026-11-30: an unrelated /settings save → fresh login + MFA)."""
+    from app.core import crypto
+
+    email = "samepw@example.com"
+    c = _mfa_client(client, crypto_key, email)
+
+    async def seed():
+        async with async_session_maker() as s:
+            u = await users.get_by_email(s, email)
+            u.garmin_password_enc = crypto.encrypt("samepass")
+            u.garth_token_enc = crypto.encrypt("session-blob")
+            await s.commit()
+
+    async def token():
+        async with async_session_maker() as s:
+            u = await users.get_by_email(s, email)
+            return crypto.decrypt(u.garth_token_enc) if u.garth_token_enc else None
+
+    anyio.run(seed)
+    c.post("/settings", data={"garmin_password": "samepass"})
+    assert anyio.run(token) == "session-blob"
+    c.post("/settings", data={"garmin_password": "otherpass"})
+    assert anyio.run(token) is None
+
+
+def test_settings_secret_fields_opt_out_of_autofill(auth_client):
+    r = auth_client.get("/settings")
+    for name in ("garmin_password", "anthropic_key", "garmin_personal_key"):
+        assert f'name="{name}" type="password" autocomplete="new-password"' in r.text

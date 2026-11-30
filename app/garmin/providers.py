@@ -258,6 +258,10 @@ class _UserGarthProvider:
     this class is kept untouched so ``GARMIN_PROVIDER=garth`` restores the exact
     pre-migration behaviour (its stored garth-format tokens included)."""
 
+    # True only for the /settings "connect" button: a person is there to type the MFA
+    # code, so the background hold-off (app.garmin.mfa._held_until) doesn't apply.
+    interactive = False
+
     def __init__(self, creds) -> None:
         from garth import Client
 
@@ -299,7 +303,8 @@ class _UserGarthProvider:
         from app.garmin.mfa import MFARequired, start_login  # local: avoid a module-load cycle
 
         try:
-            start_login(self._creds.user_id, self._client, email, password)
+            start_login(self._creds.user_id, self._client, email, password,
+                        interactive=self.interactive)
         except MFARequired:
             raise
         except Exception as exc:
@@ -350,6 +355,10 @@ class _UserGConnProvider(_GConnBase):
       wiring in ``user_runtime``.
     """
 
+    # True only for the /settings "connect" button: a person is there to type the MFA
+    # code, so the background hold-off (app.garmin.mfa._held_until) doesn't apply.
+    interactive = False
+
     def __init__(self, creds) -> None:
         self._client = _gconn_client_cls()()
         self._creds = creds
@@ -394,7 +403,8 @@ class _UserGConnProvider(_GConnBase):
         from app.garmin.mfa import MFARequired, start_login  # local: avoid a module-load cycle
 
         try:
-            start_login(self._creds.user_id, self._client, email, password)
+            start_login(self._creds.user_id, self._client, email, password,
+                        interactive=self.interactive)
         except MFARequired:
             raise
         except Exception as exc:

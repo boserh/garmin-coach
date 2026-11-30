@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     # /settings gets their daily metrics + activity list from it instead of the unofficial
     # channel; everything it doesn't cover (and any failure) still goes through gconn. Off
     # → stored keys are ignored. The .cn base serves China-region accounts.
+    # After an UNATTENDED fresh login hit the MFA gate or a 429, background jobs don't
+    # try another one for this long (they report "finish the login in /settings"
+    # instead); the /settings connect button ignores it. 0 disables the hold.
+    GARMIN_LOGIN_HOLDOFF_H: float = 6.0
     GARMIN_PERSONAL_API: bool = True
     GARMIN_PERSONAL_API_BASE: str = "https://personal.connectapi.garmin.com"
     # ST-18: how many recent stored days build_payload_cached will re-fetch if they turn out

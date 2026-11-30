@@ -35,7 +35,7 @@
       <input id="garmin_email" name="garmin_email" type="email" value="{{ garmin_email }}" autocomplete="off">
 
       <label for="garmin_password">Garmin пароль</label>
-      <input id="garmin_password" name="garmin_password" type="password" autocomplete="off"
+      <input id="garmin_password" name="garmin_password" type="password" autocomplete="new-password"
              placeholder="{% if has_garmin_password %}•••••••• (без змін){% else %}не задано{% endif %}">
       <div class="hint">
         {% if has_garth_token %}Сесію Garmin збережено.{% else %}Сесію ще не створено — буде логін при першому звіті.{% endif %}
@@ -43,7 +43,7 @@
 
       {% if personal_api_enabled %}
       <label id="garmin-personal" for="garmin_personal_key">Garmin Personal API ключ (необов'язково)</label>
-      <input id="garmin_personal_key" name="garmin_personal_key" type="password" autocomplete="off"
+      <input id="garmin_personal_key" name="garmin_personal_key" type="password" autocomplete="new-password"
              placeholder="{% if has_personal_key %}•••••••• (без змін){% else %}не задано{% endif %}">
       <div class="hint">Офіційний доступ Garmin до твоїх даних: сон, HRV, стрес, Body Battery,
         вага, VO2max і список активностей підуть через нього, а не через неофіційний вхід.
@@ -61,7 +61,7 @@
       {% endif %}
 
       <label id="claude" for="anthropic_key">Claude API ключ</label>
-      <input id="anthropic_key" name="anthropic_key" type="password" autocomplete="off"
+      <input id="anthropic_key" name="anthropic_key" type="password" autocomplete="new-password"
              placeholder="{% if has_anthropic %}•••••••• (без змін){% else %}не задано{% endif %}">
       <div class="hint">Свій ключ з
         <a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a>
