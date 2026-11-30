@@ -25,7 +25,7 @@ from app.core.tglink import deep_link
 from app.db import oauth, users
 from app.db.models import User
 from app.dependencies import get_session
-from app.garmin import mfa, plan_sync, providers, repository
+from app.garmin import mfa, personal_api, plan_sync, providers, repository
 from app.garmin.credentials import load_credentials
 from app.garmin.mfa import MFANotPending, MFARequired
 from app.garmin.runtime import user_runtime
@@ -84,6 +84,9 @@ async def settings_form(
             "has_garmin_password": bool(user.garmin_password_enc),
             "has_anthropic": bool(user.anthropic_key_enc),
             "has_garth_token": bool(user.garth_token_enc),
+            "has_personal_key": bool(user.garmin_personal_key_enc),
+            "personal_api_enabled": settings.GARMIN_PERSONAL_API,
+            "pkey": request.query_params.get("pkey"),
             "telegram_chat_id": user.telegram_chat_id or "",
             "weather_location": user.weather_location or "",
             # The thresholds the travel-aware location uses, so the field's hint states
@@ -164,6 +167,8 @@ async def settings_save(
     garmin_email: str = Form(""),
     garmin_password: str = Form(""),
     anthropic_key: str = Form(""),
+    garmin_personal_key: str = Form(""),
+    garmin_personal_key_clear: str = Form(""),  # checkbox: "on" → forget the stored key
     telegram_chat_id: str = Form(""),
     weather_location: str = Form(""),
     garmin_sync: str = Form(""),   # checkbox: "on" when ticked, absent otherwise
@@ -202,6 +207,23 @@ async def settings_save(
                 session, user.id, repository.GARMIN_AUTH_INVALID_NOTIFIED_KEY, "")
     if anthropic_key.strip():
         user.anthropic_key_enc = encrypt(anthropic_key.strip())
+
+    # Garmin Personal API key (app.garmin.personal_api). Checked once against Garmin's
+    # token endpoint before it's stored: a key Garmin refuses is NOT saved (it would only
+    # make every fetch take a detour). A check that can't reach a verdict (network, 5xx)
+    # stores it anyway — the fetchers fall back to gconn on their own if it's bad.
+    pkey_status = None
+    pkey = garmin_personal_key.strip()
+    if garmin_personal_key_clear and not pkey:
+        user.garmin_personal_key_enc = None
+        pkey_status = "cleared"
+    elif pkey and not user.is_demo:
+        verdict = await run_in_threadpool(personal_api.check_key, pkey)
+        if verdict is False:
+            pkey_status = "bad"
+        else:
+            user.garmin_personal_key_enc = encrypt(pkey)
+            pkey_status = "ok" if verdict else "unchecked"
 
     tci = telegram_chat_id.strip()
     user.telegram_chat_id = int(tci) if tci.lstrip("-").isdigit() else None
@@ -248,9 +270,12 @@ async def settings_save(
         except Exception:
             logger.exception(f"Garmin sync toggle apply failed user={user.id}")
 
+    q = "saved=1"
     if geo_failed:
-        return RedirectResponse("/settings?saved=1&geo=fail", status_code=303)
-    return RedirectResponse("/settings?saved=1", status_code=303)
+        q += "&geo=fail"
+    if pkey_status:
+        q += f"&pkey={pkey_status}"
+    return RedirectResponse(f"/settings?{q}", status_code=303)
 
 
 @router.post("/settings/password")

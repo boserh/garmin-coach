@@ -17,6 +17,7 @@ from typing import Optional
 import requests
 
 from app.core.config import settings
+from app.garmin import personal_api
 from app.garmin.exercise_names import EXERCISE_NAMES
 from app.garmin.providers import get_provider
 
@@ -222,12 +223,22 @@ def _api(path: str, **kwargs):
     A timeout or dropped connection on a GET is retried on the same budget and re-raised
     unchanged once it runs out. Never a write: a POST that timed out may well have landed,
     and repeating it would put a second copy of a workout on the calendar."""
-    attempts = max(0, settings.GARMIN_RETRIES)
     is_get = str(kwargs.get("method", "GET")).upper() == "GET"
+    return _with_retry(lambda: get_provider().connectapi(path, **kwargs), path, is_get)
+
+
+def _papi(pc, path: str, params: Optional[dict] = None):
+    """A Personal API GET through the same pacer + retry policy as ``_api`` — the official
+    API is still the same Garmin, and a polite request pattern costs nothing."""
+    return _with_retry(lambda: pc.get(path, params=params), path, True)
+
+
+def _with_retry(call, path: str, is_get: bool):
+    attempts = max(0, settings.GARMIN_RETRIES)
     for attempt in range(attempts + 1):
         _limiter.acquire()
         try:
-            return get_provider().connectapi(path, **kwargs)
+            return call()
         except Exception as exc:
             if is_get and _is_transient_network(exc) and attempt < attempts:
                 backoff = 2.0 ** attempt
@@ -421,29 +432,121 @@ def cache_del_activity(activity_id) -> None:
         cache_del(f"{prefix}:{activity_id}")
 
 
+# ---------- PERSONAL API ROUTING ----------
+# Garmin's official Personal API (app.garmin.personal_api) answers a subset of what we
+# read. When the runtime has a usable key, the fetchers it covers ask it first; ANY
+# failure there — a refused key, a 5xx, a 429 after retries, an unexpected shape the
+# adapter rejects — falls back to the unofficial gconn path for that one fetch, so a
+# Personal API outage degrades to exactly the pre-Personal-API behaviour, never to a
+# missing field. A refused key additionally switches the client off for the rest of the
+# runtime (``PersonalApiClient.usable``), so a dead key costs one request per run.
+
+def _personal_or(label: str, personal_fn, gconn_fn):
+    pc = personal_api.current()
+    if pc is not None:
+        t0 = _time.perf_counter()
+        try:
+            r = personal_fn(pc)
+            dt_ms = (_time.perf_counter() - t0) * 1000
+            logger.info(f"GARMIN OK  personal {label}  {dt_ms:.0f}ms")
+            return r
+        except personal_api.PersonalApiKeyInvalid as e:
+            # WARNING on purpose: the user's key expired or was deleted — worth an admin
+            # look, and it happens at most once per runtime (the client is now unusable).
+            logger.warning(
+                f"GARMIN PERSONAL key refused for user {pc.user_id} ({e}) — "
+                f"using gconn for the rest of this run")
+        except Exception as e:
+            dt_ms = (_time.perf_counter() - t0) * 1000
+            # INFO, not WARNING: the gconn fallback below is about to absorb it; if THAT
+            # fails too, _safe records and logs the real failure.
+            logger.info(f"GARMIN PERSONAL ERR {label}  {dt_ms:.0f}ms  "
+                        f"{type(e).__name__}: {e} — falling back to gconn")
+    return gconn_fn()
+
+
+def _expect_dict(d) -> dict:
+    """A Personal API answer that must be an object; anything else is a shape we don't
+    know, and raising sends the fetch to the gconn fallback instead of parsing garbage."""
+    if not isinstance(d, dict):
+        raise ValueError(f"unexpected Personal API shape: {type(d).__name__}")
+    return d
+
+
+def _expect_list(d) -> list:
+    if isinstance(d, dict) and not d:   # an empty body (204) is "no data", not a shape error
+        return []
+    if not isinstance(d, list):
+        raise ValueError(f"unexpected Personal API shape: {type(d).__name__}")
+    return d
+
+
 # ---------- FETCHERS ----------
 
+def _sleep_from_personal(d: dict) -> dict:
+    """The Personal API's ``dailySleep`` returns the bare ``DailySleepDTO``; the gconn
+    ``dailySleepData`` wraps it under ``dailySleepDTO`` next to a few top-level extras.
+    Re-wrap so ``service.daily_summary`` reads both the same way. Of those extras only
+    ``breathingDisruptionSeverity`` is also inside the DTO; resting HR / overnight HRV are
+    back-filled from other fetches in the service, the rest (skin temperature, restless
+    moments, body-battery change) simply aren't in the Personal API."""
+    if not d:
+        return {}
+    if "dailySleepDTO" in d:
+        return d
+    out = {"dailySleepDTO": d}
+    if d.get("breathingDisruptionSeverity") is not None:
+        out["breathingDisruptionSeverity"] = d["breathingDisruptionSeverity"]
+    return out
+
+
 def fetch_sleep(date: dt.date) -> dict:
-    return _safe(
-        _api,
-        f"/wellness-service/wellness/dailySleepData/{get_provider().username}",
-        params={"date": date.isoformat(), "nonSleepBufferMinutes": 60},
+    path = "/sleep-service/sleep/dailySleep"
+    return _personal_or(
+        path,
+        lambda pc: _sleep_from_personal(
+            _expect_dict(_papi(pc, path, {"date": date.isoformat()}))),
+        lambda: _safe(
+            _api,
+            f"/wellness-service/wellness/dailySleepData/{get_provider().username}",
+            params={"date": date.isoformat(), "nonSleepBufferMinutes": 60},
+        ),
     )
 
 
 def fetch_hrv(date: dt.date) -> dict:
-    return _safe(_api, f"/hrv-service/hrv/{date.isoformat()}")
+    path = f"/hrv-service/hrv/{date.isoformat()}"
+    return _personal_or(
+        path,
+        lambda pc: _expect_dict(_papi(pc, path)),
+        lambda: _safe(_api, path),
+    )
 
 
 def fetch_stress(date: dt.date) -> dict:
-    return _safe(_api, f"/wellness-service/wellness/dailyStress/{date.isoformat()}")
+    """``avgStressLevel``/``maxStressLevel`` for the day. The Personal API has no
+    ``dailyStress``; the same two numbers ride in its user summary (memoised, so the
+    ``fetch_user_summary`` call for the same day doesn't cost a second request)."""
+    def personal(pc):
+        uds = _personal_user_summary(pc, date)
+        raw = {"avgStressLevel": uds.get("averageStressLevel"),
+               "maxStressLevel": uds.get("maxStressLevel")}
+        return {k: v for k, v in raw.items() if v is not None}
+
+    return _personal_or(
+        "/usersummary-service/usersummary/daily#stress",
+        personal,
+        lambda: _safe(_api, f"/wellness-service/wellness/dailyStress/{date.isoformat()}"),
+    )
 
 
 def fetch_body_battery(date: dt.date) -> dict:
-    r = _safe(
-        _api,
-        "/wellness-service/wellness/bodyBattery/reports/daily",
-        params={"startDate": date.isoformat(), "endDate": date.isoformat()},
+    path = "/wellness-service/wellness/bodyBattery/reports/daily"
+    params = {"startDate": date.isoformat(), "endDate": date.isoformat()}
+    r = _personal_or(
+        path,
+        lambda pc: _expect_list(_papi(pc, path, params)),
+        lambda: _safe(_api, path, params=params),
     )
     return r[0] if isinstance(r, list) and r else {}
 
@@ -457,12 +560,40 @@ def fetch_training_readiness(date: dt.date) -> dict:
     return r if isinstance(r, dict) and "_error" not in r else {}
 
 
+# Personal API user summaries, memoised briefly: fetch_stress and fetch_user_summary
+# read the same DTO for the same day within one daily_summary() call.
+_PERSONAL_UDS_TTL_S = 120
+_personal_uds: dict = {}
+_personal_uds_lock = threading.Lock()
+
+
+def _personal_user_summary(pc, date: dt.date) -> dict:
+    key = (id(pc), date.isoformat())
+    now = _time.monotonic()
+    with _personal_uds_lock:
+        hit = _personal_uds.get(key)
+        if hit and now - hit[0] < _PERSONAL_UDS_TTL_S:
+            return hit[1]
+    d = _expect_dict(_papi(pc, "/usersummary-service/usersummary/daily",
+                           {"calendarDate": date.isoformat()}))
+    with _personal_uds_lock:
+        for k in [k for k, v in _personal_uds.items() if now - v[0] >= _PERSONAL_UDS_TTL_S]:
+            del _personal_uds[k]
+        _personal_uds[key] = (now, d)
+    return d
+
+
 def fetch_user_summary(date: dt.date) -> dict:
     """Daily user summary: steps, distance, calories, intensity minutes, floors,
-    RHR/min HR, body-battery high/low, avg stress. (Needs the displayName, not email.)"""
-    d = _safe(
-        _api, f"/usersummary-service/usersummary/daily/{get_provider().display_name}",
-        params={"calendarDate": date.isoformat()},
+    RHR/min HR, body-battery high/low, avg stress. (gconn needs the displayName in the
+    path; the Personal API resolves the user from the token.)"""
+    d = _personal_or(
+        "/usersummary-service/usersummary/daily",
+        lambda pc: _personal_user_summary(pc, date),
+        lambda: _safe(
+            _api, f"/usersummary-service/usersummary/daily/{get_provider().display_name}",
+            params={"calendarDate": date.isoformat()},
+        ),
     )
     return d if isinstance(d, dict) and "_error" not in d else {}
 
@@ -470,8 +601,12 @@ def fetch_user_summary(date: dt.date) -> dict:
 def fetch_vo2max(date: dt.date) -> dict:
     """The day's VO2max (``generic`` = running). Updates only after qualifying
     activities, so most days are empty."""
-    r = _safe(
-        _api, f"/metrics-service/metrics/maxmet/daily/{date.isoformat()}/{date.isoformat()}")
+    path = f"/metrics-service/metrics/maxmet/daily/{date.isoformat()}/{date.isoformat()}"
+    r = _personal_or(
+        path,
+        lambda pc: _expect_list(_papi(pc, path)),
+        lambda: _safe(_api, path),
+    )
     if isinstance(r, list) and r and isinstance(r[-1], dict):
         return r[-1].get("generic") or {}
     return {}
@@ -504,26 +639,52 @@ def fetch_weight(date: dt.date) -> dict:
     """NF-26: the day's weigh-ins (``dateWeightList``) + their average (``totalAverage``).
     The day is mutable (a second weigh-in later today), so no disk cache — the same
     "today is always refetched" rule as every other daily fetch. Masses are in GRAMS."""
-    d = _safe(_api, f"/weight-service/weight/dayview/{date.isoformat()}",
-              params={"includeAll": "true"})
+    def personal(pc):
+        # No dayview in the Personal API: a one-day ``range`` carries the same weigh-ins
+        # (``allWeightMetrics``, same DateWeightDTO fields) and that day's average.
+        d = _expect_dict(_papi(
+            pc, f"/weight-service/weight/range/{date.isoformat()}/{date.isoformat()}",
+            {"includeAll": "true"}))
+        entries = [e for s in (d.get("dailyWeightSummaries") or []) if isinstance(s, dict)
+                   for e in (s.get("allWeightMetrics") or [])]
+        out = {}
+        if entries:
+            out["dateWeightList"] = entries
+        if isinstance(d.get("totalAverage"), dict):
+            out["totalAverage"] = d["totalAverage"]
+        return out
+
+    d = _personal_or(
+        "/weight-service/weight/range#day",
+        personal,
+        lambda: _safe(_api, f"/weight-service/weight/dayview/{date.isoformat()}",
+                      params={"includeAll": "true"}),
+    )
     return d if isinstance(d, dict) and "_error" not in d else {}
 
 
 def fetch_weight_range(start: dt.date, end: dt.date) -> list:
     """NF-26 backfill: one request for a whole range — ``[{summaryDate, latestWeight,
     allWeightMetrics, …}]`` — instead of one dayview call per day of history."""
-    d = _safe(_api, f"/weight-service/weight/range/{start.isoformat()}/{end.isoformat()}",
-              params={"includeAll": "true"})
+    path = f"/weight-service/weight/range/{start.isoformat()}/{end.isoformat()}"
+    params = {"includeAll": "true"}
+    d = _personal_or(
+        path,
+        lambda pc: _expect_dict(_papi(pc, path, params)),
+        lambda: _safe(_api, path, params=params),
+    )
     if isinstance(d, dict) and "_error" not in d:
         return d.get("dailyWeightSummaries") or []
     return []
 
 
 def fetch_activities(limit: int = 30) -> list:
-    return _safe(
-        _api,
-        "/activitylist-service/activities/search/activities",
-        params={"start": 0, "limit": limit},
+    path = "/activitylist-service/activities/search/activities"
+    params = {"start": 0, "limit": limit}
+    return _personal_or(
+        path,
+        lambda pc: _expect_list(_papi(pc, path, params)),
+        lambda: _safe(_api, path, params=params),
     )
 
 
@@ -533,7 +694,12 @@ def fetch_activity(activity_id) -> dict:
     that may be older than the recent-activities window (ST-15). The summary lives nested
     under ``summaryDTO``/``activityTypeDTO`` here, unlike the flat activity-list rows.
     Returns {} on error."""
-    d = _safe(_api, f"/activity-service/activity/{activity_id}")
+    path = f"/activity-service/activity/{activity_id}"
+    d = _personal_or(
+        path,
+        lambda pc: _expect_dict(_papi(pc, path)),
+        lambda: _safe(_api, path),
+    )
     return d if isinstance(d, dict) and "_error" not in d else {}
 
 
@@ -912,7 +1078,11 @@ def fetch_hr_zones() -> dict:
     cached = _cache_get(key)
     if cached is not None:
         return cached
-    d = _safe(_api, "/biometric-service/heartRateZones")
+    d = _personal_or(
+        "/biometric-service/heartRateZones/v2",
+        lambda pc: _expect_list(_papi(pc, "/biometric-service/heartRateZones/v2")),
+        lambda: _safe(_api, "/biometric-service/heartRateZones"),
+    )
     rows = d if isinstance(d, list) else [d] if isinstance(d, dict) and "_error" not in d else []
     out: dict = {}
     for row in rows:
@@ -925,9 +1095,10 @@ def fetch_hr_zones() -> dict:
                     out[f"z{n}"] = round(float(v))
                 except (TypeError, ValueError):
                     pass
-        for src, dst in (("maxHeartRateUsed", "max_hr"), ("restingHrAutoUpdate", "rest_hr")):
+        for src, dst in (("maxHeartRateUsed", "max_hr"), ("restingHrAutoUpdate", "rest_hr"),
+                         ("restingHeartRateUsed", "rest_hr")):
             v = row.get(src)
-            if isinstance(v, (int, float)) and dst not in out:
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and dst not in out:
                 out[dst] = round(float(v))
     if out:
         _cache_put(key, out, HR_ZONES_TTL_S)

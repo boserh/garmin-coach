@@ -41,6 +41,25 @@
         {% if has_garth_token %}Сесію Garmin збережено.{% else %}Сесію ще не створено — буде логін при першому звіті.{% endif %}
       </div>
 
+      {% if personal_api_enabled %}
+      <label id="garmin-personal" for="garmin_personal_key">Garmin Personal API ключ (необов'язково)</label>
+      <input id="garmin_personal_key" name="garmin_personal_key" type="password" autocomplete="off"
+             placeholder="{% if has_personal_key %}•••••••• (без змін){% else %}не задано{% endif %}">
+      <div class="hint">Офіційний доступ Garmin до твоїх даних: сон, HRV, стрес, Body Battery,
+        вага, VO2max і список активностей підуть через нього, а не через неофіційний вхід.
+        Готовність, статус тренувань, кросівки і запис плану в календар і далі йдуть через
+        email/пароль вище. Ключ створюється в Garmin Connect Web → Personal API Key; Garmin
+        покаже його один раз.
+        {% if pkey == "ok" %}<span class="saved">✅ Ключ перевірено й збережено.</span>
+        {% elif pkey == "unchecked" %}<span>Ключ збережено, але Garmin зараз не відповів — перевіримо при наступному синку.</span>
+        {% elif pkey == "bad" %}<span class="err">Garmin не прийняв цей ключ — його не збережено. Перевір термін дії або створи новий.</span>
+        {% elif pkey == "cleared" %}<span class="saved">Ключ видалено.</span>{% endif %}
+      </div>
+      {% if has_personal_key %}
+      <label class="check"><input type="checkbox" name="garmin_personal_key_clear"> Видалити збережений ключ</label>
+      {% endif %}
+      {% endif %}
+
       <label id="claude" for="anthropic_key">Claude API ключ</label>
       <input id="anthropic_key" name="anthropic_key" type="password" autocomplete="off"
              placeholder="{% if has_anthropic %}•••••••• (без змін){% else %}не задано{% endif %}">

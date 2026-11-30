@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from app.core.crypto import encrypt
 from app.core.impersonate import IMPERSONATING, ImpersonationUnavailable
 from app.db.models import User
-from app.garmin import providers
+from app.garmin import personal_api, providers
 from app.garmin.credentials import load_credentials
 
 logger = logging.getLogger("garmin")
@@ -47,6 +47,10 @@ async def user_runtime(session, user: User):
     creds = load_credentials(user)
     provider = providers.build_user_provider(creds)
     token = providers.set_current_provider(provider)
+    # Garmin's official Personal API, when the user stored a key: the fetchers it covers
+    # go there first and fall back to the provider above (app.garmin.client._personal_or).
+    personal_token = personal_api.set_current(
+        personal_api.build(creds.garmin_personal_key, user_id=user.id))
     try:
         # A login that hits Garmin's MFA gate raises MFARequired (app.garmin.mfa) —
         # deliberately not caught here, so routers/bot handlers can react to it.
@@ -56,6 +60,7 @@ async def user_runtime(session, user: User):
         await session.commit()
         raise
     finally:
+        personal_api.reset_current(personal_token)
         providers.reset_current_provider(token)
         # A fresh login produced a new session token — store it (encrypted) so the
         # next run resumes instead of logging in again.

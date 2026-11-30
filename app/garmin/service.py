@@ -412,6 +412,14 @@ def daily_summary(date: dt.date) -> dict:
         **_daily_body(weight),
         **training_status_metrics(training_status),
     }
+    # The Personal API's sleep DTO lacks gconn's top-level resting HR / overnight HRV
+    # (see client._sleep_from_personal). Both exist elsewhere for the same day: the user
+    # summary's restingHeartRate and the HRV summary's lastNightAvg. Only fill a gap —
+    # when gconn served the sleep, its own values stand.
+    if "resting_hr" not in extra and _g(uds, "restingHeartRate") is not None:
+        extra["resting_hr"] = _g(uds, "restingHeartRate")
+    if "overnight_hrv" not in extra and _g(hrv, "hrvSummary", "lastNightAvg") is not None:
+        extra["overnight_hrv"] = _g(hrv, "hrvSummary", "lastNightAvg")
     auto = _auto_activities(events)
     if auto:
         extra["auto_activities"] = auto

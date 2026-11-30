@@ -192,6 +192,8 @@ Optional, with defaults:
 | `MCP_OAUTH_MAX_CLIENTS` | `20` | ceiling on dynamically registered OAuth clients (RFC 7591 registration is unauthenticated by design, so it needs a bound). |
 | `MCP_PLAN_RATE_LIMIT` / `MCP_PLAN_RATE_WINDOW_S` | `10` / `3600` | sliding-window cap on move proposals one account may push through the tool. `0` disables. |
 | `GARMIN_PROVIDER` | `gconn` | Garmin auth engine: `gconn` (native `python-garminconnect`) or `garth` (rollback — needs `pip install -e ".[garth]"`). |
+| `GARMIN_PERSONAL_API` | `True` | use a user's stored Garmin **Personal API** key (official, read-only) for the reads it covers, gconn for the rest and as the fallback — see DESIGN_NOTES. `False` ignores every stored key. |
+| `GARMIN_PERSONAL_API_BASE` | `https://personal.connectapi.garmin.com` | `.cn` for China-region accounts. |
 | `GARMIN_RPS` | `3.0` | process-wide Garmin request rate cap (req/s); `0` disables. |
 | `GARMIN_RETRIES` | `2` | 429 retries w/ exponential backoff in `client._api` — also a timeout/dropped connection on a GET (never a write: it may have landed). |
 | `CLAUDE_MAX_WORKERS` | `4` | dedicated Claude thread pool size, off the shared anyio pool. |
@@ -272,6 +274,8 @@ app/
     supplements.py        user-scoped CRUD for Supplement
   garmin/
     providers.py        legacy global + _UserGarthProvider/_UserGConnProvider + provider ContextVar
+    personal_api.py      Garmin's official Personal API: key → 24h token, GET client, ContextVar;
+                         client._personal_or routes the reads it covers there, gconn fallback
     credentials.py       load_credentials(user) → decrypted UserCredentials
     runtime.py            user_runtime(session, user): bind provider, persist a fresh session token
     client.py             low-level connectapi fetches + disk cache for immutable assets
@@ -559,7 +563,7 @@ gates user endpoints; `require_admin` gates `/ui` and `/admin/users`.
 ## Authentication & multi-user
 
 - **Users**: `users` table (login email + bcrypt hash, `is_admin`, encrypted
-  Garmin/Claude creds + garth token, `telegram_chat_id`, `weather_location`/lat/lon,
+  Garmin/Claude creds + garth token + optional Garmin Personal API key, `telegram_chat_id`, `weather_location`/lat/lon,
   `timezone` (IANA, default `Europe/Warsaw`), and per-user toggles
   `garmin_sync_enabled`/`plan_adapt_enabled`/`alerts_enabled`).
 - **Secrets**: `app.core.crypto` — Fernet for creds, bcrypt for passwords.
@@ -836,6 +840,10 @@ after), Sonnet 4.6 $3/$15, Opus 4.8 $5/$25, Fable 5 $10/$50. Sonnet 5's newer to
 uses ~30% more tokens for the same text than Sonnet 4.6.
 
 ## TODO
+
+- Garmin Personal API live verification on the Pi: create a key, save it in `/settings`,
+  then `./venv/bin/python -m scripts.personal_api_recon --email …` — every routed fetcher
+  must PASS (the adapters are spec-derived, not yet checked against real responses).
 
 - OPS-10 live verification on the Pi: `scripts/ops01_recon_gconn.py --write-test`
   (create → schedule → delete a workout — the one branch recon never exercised) and one
