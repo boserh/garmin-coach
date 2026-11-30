@@ -128,6 +128,7 @@ async def garmin_connect(
     if not (creds.garmin_email and creds.garmin_password):
         return RedirectResponse("/settings?garmin=nocreds", status_code=303)
     provider = providers.build_user_provider(creds)
+    provider.interactive = True   # a person is here for the MFA code — bypass the hold-off
     try:
         await run_in_threadpool(provider.login)
     except MFARequired:
@@ -194,10 +195,16 @@ async def settings_save(
         if garmin_email != _safe_decrypt(user.garmin_email_enc):
             user.garth_token_enc = None  # account changed → drop the saved session
         user.garmin_email_enc = encrypt(garmin_email)
-    if garmin_password.strip():
-        user.garmin_password_enc = encrypt(garmin_password.strip())
+    # Only a password that actually DIFFERS from the stored one drops the session. A
+    # browser autofilling the field with the same value (Chrome ignores
+    # autocomplete="off" on password inputs) used to wipe a working session on an
+    # unrelated save — and the next tick then went for a fresh login + MFA.
+    new_pw = garmin_password.strip()
+    pw_changed = bool(new_pw) and new_pw != _safe_decrypt(user.garmin_password_enc)
+    if pw_changed:
+        user.garmin_password_enc = encrypt(new_pw)
         user.garth_token_enc = None  # new password → re-login next time
-    if garmin_email or garmin_password.strip():
+    if garmin_email or pw_changed:
         mfa.cancel(user.id)  # any pending MFA login was for the old creds
         if user.garmin_creds_invalid:
             # Fresh creds — clear the flag so the next fetch actually tries Garmin

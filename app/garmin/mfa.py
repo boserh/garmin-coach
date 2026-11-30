@@ -35,6 +35,11 @@ _START_WAIT_S = 25  # how long start_login blocks for a fast result or the MFA g
 _SUBMIT_WAIT_S = 20  # how long submit_code blocks for the login to finish
 
 
+def _holdoff_s() -> float:
+    from app.core.config import settings  # local: keep this module import-light
+    return max(0.0, settings.GARMIN_LOGIN_HOLDOFF_H) * 3600
+
+
 class MFARequired(Exception):
     """Raised by a login attempt when Garmin is asking for an MFA code. The caller
     should tell the user to finish the login at /settings."""
@@ -61,6 +66,39 @@ class _LoginState:
 
 _lock = threading.Lock()
 _pending: Dict[int, _LoginState] = {}
+# user_id → monotonic deadline before which a BACKGROUND fresh login is not attempted.
+# Set when an unattended login ended up needing a human (the MFA gate) or was refused
+# with a 429: without it every bot tick (~15 min) started a new password login, i.e. a
+# fresh MFA email and another hit on a login endpoint that was already rate-limiting the
+# IP (2026-11-30) — exactly the pattern that earns a Cloudflare ban. An interactive
+# attempt (the /settings "connect" button) ignores the hold and clears it on success.
+_held_until: Dict[int, float] = {}
+
+
+def _is_rate_limited(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return "429" in text or "too many requests" in text or "rate limit" in text
+
+
+def held(user_id: int) -> bool:
+    """True while background fresh logins for this user are on hold."""
+    until = _held_until.get(user_id)
+    if until is None:
+        return False
+    if time.monotonic() >= until:
+        _held_until.pop(user_id, None)
+        return False
+    return True
+
+
+def _hold(user_id: int, why: str) -> None:
+    secs = _holdoff_s()
+    if secs <= 0:
+        return
+    _held_until[user_id] = time.monotonic() + secs
+    logger.warning(
+        "GARMIN LOGIN HOLD user %s for %.0fh (%s) — background jobs won't start a fresh "
+        "login until then; /settings → connect bypasses it", user_id, secs / 3600, why)
 
 
 def has_pending(user_id: int) -> bool:
@@ -69,14 +107,22 @@ def has_pending(user_id: int) -> bool:
     return state is not None and state.mfa_requested.is_set() and not state.done.is_set()
 
 
-def start_login(user_id: int, client, email: str, password: str) -> None:
+def start_login(user_id: int, client, email: str, password: str,
+                interactive: bool = False) -> None:
     """Run ``client.login(email, password)`` on a background thread. Blocks the
     calling thread briefly for either a fast (no-MFA) result or Garmin's MFA gate.
 
     On a fast success, returns normally (``client`` is logged in). On MFA, raises
     ``MFARequired`` and leaves the thread parked on the code queue for a follow-up
     ``submit_code``. On a fast failure, re-raises the underlying error.
+
+    ``interactive=False`` (every background job, ``/report``, …) respects the hold-off:
+    while it's on, raise ``MFARequired`` straight away without contacting Garmin — the
+    caller already handles that as "finish the login in /settings", which is the only
+    thing that helps.
     """
+    if not interactive and held(user_id):
+        raise MFARequired(user_id)
     with _lock:
         existing = _pending.get(user_id)
         if existing is not None and not existing.done.is_set():
@@ -123,9 +169,14 @@ def start_login(user_id: int, client, email: str, password: str) -> None:
     if state.done.is_set():
         _pending.pop(user_id, None)
         if state.ok:
+            _held_until.pop(user_id, None)
             return
+        if not interactive and _is_rate_limited(state.error):
+            _hold(user_id, "login rate-limited")
         raise state.error
     if state.mfa_requested.is_set():
+        if not interactive:
+            _hold(user_id, "MFA code needed")
         raise MFARequired(user_id)
     raise TimeoutError("Garmin login timed out")
 
@@ -142,6 +193,7 @@ def submit_code(user_id: int, code: str) -> str:
     _pending.pop(user_id, None)
     if not state.ok:
         raise state.error or RuntimeError("Garmin MFA login failed")
+    _held_until.pop(user_id, None)
     return state.token
 
 
