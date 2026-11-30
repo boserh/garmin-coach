@@ -64,6 +64,9 @@ class User(Base):
     garmin_password_enc: Mapped[Optional[str]] = mapped_column(Text)
     anthropic_key_enc: Mapped[Optional[str]] = mapped_column(Text)
     garth_token_enc: Mapped[Optional[str]] = mapped_column(Text)  # dumped garth session
+    # Garmin's official Personal API key (see app.garmin.personal_api). Optional and
+    # additive: it serves the reads it covers, the gconn session above serves the rest.
+    garmin_personal_key_enc: Mapped[Optional[str]] = mapped_column(Text)
 
     # Set when a live Garmin login fails with a credentials error (not MFA, not a
     # transient/network blip). While True, every Garmin-touching flow short-circuits

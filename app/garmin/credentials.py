@@ -17,6 +17,7 @@ class UserCredentials:
     garmin_password: Optional[str] = None
     anthropic_key: Optional[str] = None
     garth_token: Optional[str] = None
+    garmin_personal_key: Optional[str] = None
 
     @property
     def has_garmin(self) -> bool:
@@ -34,4 +35,5 @@ def load_credentials(user: User) -> UserCredentials:
         garmin_password=dec(user.garmin_password_enc),
         anthropic_key=dec(user.anthropic_key_enc),
         garth_token=dec(user.garth_token_enc),
+        garmin_personal_key=dec(getattr(user, "garmin_personal_key_enc", None)),
     )

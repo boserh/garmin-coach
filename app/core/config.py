@@ -36,6 +36,12 @@ class Settings(BaseSettings):
     # counters + dashboard banner still work). Expected 403s (known garth gaps) never
     # count toward the burst — see client._EXPECTED_ERROR_SUFFIXES.
     GARMIN_ERROR_BURST: int = 10
+    # Garmin's official read-only Personal API (Oct 2026): a user who stores a key in
+    # /settings gets their daily metrics + activity list from it instead of the unofficial
+    # channel; everything it doesn't cover (and any failure) still goes through gconn. Off
+    # → stored keys are ignored. The .cn base serves China-region accounts.
+    GARMIN_PERSONAL_API: bool = True
+    GARMIN_PERSONAL_API_BASE: str = "https://personal.connectapi.garmin.com"
     # ST-18: how many recent stored days build_payload_cached will re-fetch if they turn out
     # incomplete (a day fixed at 7:05 with sleep but no HRV/readiness). Bounds the request
     # burst — only yesterday/day-before by default; older gaps are a manual /resync (ST-15).

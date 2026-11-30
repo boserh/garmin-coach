@@ -213,3 +213,62 @@ def test_garmin_mfa_submit_expired(client, crypto_key, monkeypatch):
     assert r.headers["location"] == "/settings?garmin=expired"
 
 
+
+
+# ---------- Garmin Personal API key ----------
+
+def _stored_personal_key():
+    from app.core import crypto
+
+    async def get():
+        async with async_session_maker() as s:
+            u = await users.get_by_email(s, "t@example.com")
+            return crypto.decrypt(u.garmin_personal_key_enc) if u.garmin_personal_key_enc else None
+
+    return anyio.run(get)
+
+
+@pytest.mark.parametrize("verdict,status,stored", [
+    (True, "ok", "pk-good"),
+    (None, "unchecked", "pk-good"),
+    (False, "bad", None),
+])
+def test_settings_personal_key_checked_before_storing(
+        auth_client, crypto_key, monkeypatch, verdict, status, stored):
+    from app.garmin import personal_api
+
+    async def reset():   # the test DB is shared across the parametrized runs
+        async with async_session_maker() as s:
+            u = await users.get_by_email(s, "t@example.com")
+            u.garmin_personal_key_enc = None
+            await s.commit()
+
+    anyio.run(reset)
+    checked = []
+    monkeypatch.setattr(personal_api, "check_key", lambda k: checked.append(k) or verdict)
+    r = auth_client.post("/settings", data={"garmin_personal_key": " pk-good "},
+                         follow_redirects=False)
+    assert r.status_code == 303
+    assert r.headers["location"] == f"/settings?saved=1&pkey={status}"
+    assert checked == ["pk-good"]
+    assert _stored_personal_key() == stored
+
+
+def test_settings_personal_key_untouched_when_blank_and_cleared_on_request(
+        auth_client, crypto_key, monkeypatch):
+    from app.garmin import personal_api
+
+    monkeypatch.setattr(personal_api, "check_key", lambda k: True)
+    auth_client.post("/settings", data={"garmin_personal_key": "pk-1"})
+    auth_client.post("/settings", data={"timezone": "Europe/Warsaw"})
+    assert _stored_personal_key() == "pk-1"
+
+    r = auth_client.post("/settings", data={"garmin_personal_key_clear": "on"},
+                         follow_redirects=False)
+    assert r.headers["location"] == "/settings?saved=1&pkey=cleared"
+    assert _stored_personal_key() is None
+
+
+def test_settings_page_shows_personal_key_field(auth_client):
+    r = auth_client.get("/settings")
+    assert 'name="garmin_personal_key"' in r.text

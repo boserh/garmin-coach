@@ -27,6 +27,57 @@ login failed) and `GARMIN AUTH: stored token resume failed` (WARNING). PERF-05's
 limiter/429 backoff live above the provider in `client._api`, unaffected by the swap.
 Python 3.12+ is now required (Pi 3.13.5, CI 3.13).
 
+## Garmin Personal API (official, read-only — `app/garmin/personal_api.py`)
+
+Garmin opened a **Personal API** in Oct 2026: a user creates a key on Garmin Connect Web
+(30/90/180/365 days, shown once), the key is exchanged at
+`POST personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token`
+(`Authorization: ApiKey <key>`) for a 24h bearer token, and ~27 GET endpoints answer with
+the user's own data. No refresh tokens, no writes, no published rate limits.
+
+**It is additive, not a provider swap.** What it lacks is exactly what makes the coach a
+coach: training readiness/status (ACWR, heat acclimation), race predictions, endurance
+score, gear, the calendar, workout writes (`push-plan`/`plan_sync`), splits, exercise sets,
+per-second series, HR time-in-zone. So the user keeps their gconn session, and the key
+(`User.garmin_personal_key_enc`, optional, set in `/settings`) only re-routes the reads it
+covers:
+
+| fetcher | Personal API | adapter |
+|---|---|---|
+| `fetch_sleep` | `/sleep-service/sleep/dailySleep?date=` | bare `DailySleepDTO` → re-wrapped under `dailySleepDTO` |
+| `fetch_hrv`, `fetch_body_battery`, `fetch_vo2max`, `fetch_weight_range`, `fetch_activities`, `fetch_activity` | same path as gconn | none |
+| `fetch_user_summary` | `/usersummary-service/usersummary/daily?calendarDate=` (no displayName) | none |
+| `fetch_stress` | — (no `dailyStress`) | `averageStressLevel`/`maxStressLevel` from the user summary, memoised 120s so it's one request |
+| `fetch_weight` (dayview) | — | one-day `weight/range` → `dateWeightList` + `totalAverage` |
+| `fetch_hr_zones` | `/biometric-service/heartRateZones/v2` | `restingHeartRateUsed` also read as `rest_hr` |
+
+Three gconn sleep extras have no Personal API source: skin-temperature deviation, restless
+moments, body-battery change. `resting_hr` and `overnight_hrv` are back-filled in
+`service.daily_summary` from the user summary / HRV summary of the same day — only when the
+sleep fetch didn't supply them, so a gconn-served day is unchanged.
+
+**Every routed fetch falls back to gconn on any failure** (`client._personal_or`): a 5xx, a
+429 after the usual retries, a shape `_expect_dict`/`_expect_list` rejects. A key the token
+endpoint refuses (401/403) switches the client off for the rest of the runtime — one
+WARNING, one wasted request per run, not one per fetch. The worst case is therefore exactly
+the pre-Personal-API behaviour, never a missing field. A fallback logs at INFO (the alert
+handler pages on WARNING+, and gconn is about to absorb it); if gconn fails too, `_safe`
+records it as before.
+
+`/settings` mints a token once before storing a key: refused → not stored (`pkey=bad`);
+inconclusive (network/5xx) → stored, since the fallback makes a bad key harmless. Tokens
+are cached per process keyed on the key's SHA-256, so the morning job, `/report` and the
+dashboard share one. `GARMIN_PERSONAL_API=false` ignores every stored key.
+
+The adapters were written from the published OpenAPI spec (embedded in the developer
+site's swagger page), not from live responses: `scripts/personal_api_recon.py` runs each
+routed fetcher against the live API with a gconn provider that refuses every request, so a
+silent fallback shows as FAIL. Run it once on the Pi before trusting the mapping.
+
+The FAQ says the API is "not intended for commercial applications serving multiple end
+users" — each Bihun user brings their own key for their own data, which is the personal
+shape, but re-read the T&C Garmin shows at key creation if that ever changes.
+
 ## Token-expiry warning (ST-11)
 
 `bot/jobs.py::_token_expiry_check_for_user` runs unconditionally in the tick (pure
