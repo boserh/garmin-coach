@@ -72,7 +72,9 @@ dashboard share one. `GARMIN_PERSONAL_API=false` ignores every stored key.
 The adapters were written from the published OpenAPI spec (embedded in the developer
 site's swagger page), not from live responses: `scripts/personal_api_recon.py` runs each
 routed fetcher against the live API with a gconn provider that refuses every request, so a
-silent fallback shows as FAIL. Run it once on the Pi before trusting the mapping.
+silent fallback shows as FAIL. Verified live on the Pi 2026-11-30: 12/12 PASS. The one
+live surprise: the token endpoint answers 406 to `Accept: application/json`, so the mint
+request sends `*/*`.
 
 The FAQ says the API is "not intended for commercial applications serving multiple end
 users" — each Bihun user brings their own key for their own data, which is the personal
