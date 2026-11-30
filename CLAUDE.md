@@ -841,10 +841,6 @@ uses ~30% more tokens for the same text than Sonnet 4.6.
 
 ## TODO
 
-- Garmin Personal API live verification on the Pi: create a key, save it in `/settings`,
-  then `./venv/bin/python -m scripts.personal_api_recon --email …` — every routed fetcher
-  must PASS (the adapters are spec-derived, not yet checked against real responses).
-
 - OPS-10 live verification on the Pi: `scripts/ops01_recon_gconn.py --write-test`
   (create → schedule → delete a workout — the one branch recon never exercised) and one
   full cycle `/report` → morning job → `push-plan --dry-run` → a real MFA connect
