@@ -266,15 +266,19 @@ async def test_bot_no_pending_and_no_operations_replies_without_storing(bot_env,
     assert await repository.get_pending_plan_edit(session, user.id) is None
 
 
-async def test_plan_followup_ignores_text_without_a_pending_proposal(bot_env, session):
+async def test_plan_followup_without_a_pending_proposal_is_an_ask(bot_env, session):
+    """No proposal on the table → plain text is a question, answered like /ask <text>."""
     h = bot_env
     await _mk_user(session, chat_id=559)
-    msg = _FakeMessage("просто привіт", chat_id=559)
+    msg = _FakeMessage("чи бігти завтра?", chat_id=559)
     update = SimpleNamespace(message=msg, effective_chat=SimpleNamespace(id=559))
-    with patch.object(h, "run_plan_edit", AsyncMock()) as fake:
+    with patch.object(h, "run_plan_edit", AsyncMock()) as fake_edit, \
+         patch.object(h, "run_ask", AsyncMock(return_value="Так, легко.")) as fake_ask:
         await h.plan_followup(update, SimpleNamespace(bot=_FakeBot()))
-    fake.assert_not_called()
-    assert msg.replies == []      # silent, exactly as before ST-23
+    fake_edit.assert_not_called()
+    fake_ask.assert_awaited_once()
+    assert fake_ask.await_args.args[1] == "чи бігти завтра?"
+    assert msg.replies[-1][0] == "Так, легко."
 
 
 async def test_plan_followup_routes_into_the_edit_engine_when_pending(bot_env, session):
@@ -297,7 +301,9 @@ async def test_plan_followup_ignores_an_unknown_chat(bot_env, session):
     h = bot_env
     msg = _FakeMessage("привіт", chat_id=99999)
     update = SimpleNamespace(message=msg, effective_chat=SimpleNamespace(id=99999))
-    with patch.object(h, "run_plan_edit", AsyncMock()) as fake:
+    with patch.object(h, "run_plan_edit", AsyncMock()) as fake, \
+         patch.object(h, "run_ask", AsyncMock()) as fake_ask:
         await h.plan_followup(update, SimpleNamespace(bot=_FakeBot()))
     fake.assert_not_called()
+    fake_ask.assert_not_called()   # an unknown chat earns no paid call and no reply
     assert msg.replies == []

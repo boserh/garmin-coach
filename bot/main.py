@@ -132,8 +132,7 @@ def register_handlers(app: Application) -> None:
         CallbackQueryHandler(handlers.return_pain_callback, pattern=r"^rtrpain:"))
     # ST-23: plain text is a follow-up to an unconfirmed plan proposal (question or
     # correction). Registered last so every command above still wins; with no pending
-    # proposal the handler returns silently, keeping the bot's previous behaviour on
-    # free text.
+    # proposal the text is treated as /ask <text>.
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handlers.plan_followup))
     app.add_error_handler(handlers.on_error)
 
