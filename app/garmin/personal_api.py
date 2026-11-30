@@ -108,7 +108,10 @@ class PersonalApiClient:
     def _mint(self) -> str:
         r = self._http.post(
             self._base + TOKEN_PATH,
-            headers={"Authorization": f"ApiKey {self._key}", "Accept": "application/json"},
+            # No ``Accept: application/json``: the token endpoint answers 406 to it (live,
+            # Pi 2026-11-30) — it doesn't serve JSON there. Send what Garmin's own curl
+            # example sends; _parse_token reads a JSON or a plain-text body either way.
+            headers={"Authorization": f"ApiKey {self._key}", "Accept": "*/*"},
             timeout=REQUEST_TIMEOUT_S,
         )
         if r.status_code in (401, 403):

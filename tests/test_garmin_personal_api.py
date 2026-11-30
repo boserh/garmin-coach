@@ -145,6 +145,8 @@ def test_token_sent_as_apikey_and_reused():
     url, headers = http.posts[0]
     assert url.endswith(personal_api.TOKEN_PATH)
     assert headers["Authorization"] == "ApiKey key-123"
+    # The token endpoint answers 406 to "Accept: application/json" (live, 2026-11-30).
+    assert "application/json" not in headers.get("Accept", "")
     assert http.gets[0][2]["Authorization"] == "Bearer tok-1"
     assert "key-123" not in repr(pc)
 
