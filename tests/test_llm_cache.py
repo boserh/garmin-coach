@@ -125,7 +125,7 @@ async def test_run_ask_second_call_is_cache_hit(session, monkeypatch):
     monkeypatch.setattr(repository, "get_recent_asks", no_asks)
     calls = []
 
-    async def fake_agent(session, user_id, question, reports, recent_asks, api_key):
+    async def fake_agent(session, user_id, question, reports, recent_asks, api_key, **_kw):
         calls.append(question)
         return "відповідь", service.CallStats(kind="ask", model="m"), 1
 
