@@ -294,7 +294,8 @@ def _cache_key(data: dict, question: str, model: str, previous_report: Optional[
 def _ask_cache_key(reports: list, question: str, model: str, recent_asks: list,
                    last_data_date: Optional[str] = None,
                    athlete_profile: Optional[dict] = None,
-                   away: Optional[dict] = None) -> str:
+                   away: Optional[dict] = None,
+                   plan_now: Optional[dict] = None) -> str:
     # EP-09: keyed on a coarse daily-data slice (last_data_date — the most recent stored
     # daily_metrics date, a pure-DB proxy for "has anything changed") rather than the
     # calendar date alone, so a repeat question before today's data has synced is still a
@@ -310,6 +311,8 @@ def _ask_cache_key(reports: list, question: str, model: str, recent_asks: list,
         # EP-18: the profile is part of what /ask reads, so it keys the cache too.
         "athlete_profile": athlete_profile,
         "away": away,          # NF-34 — same reason
+        # A plan edit must not replay yesterday's answer about «what do I run today».
+        "plan_now": plan_now,
     }
     blob = json.dumps(material, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()

@@ -282,10 +282,70 @@ async def test_run_ask_agent_propagates_analyst_error(session, monkeypatch):
 # ---------- run_ask no longer requires an existing report ----------
 
 async def test_run_ask_works_with_no_reports_yet(session, monkeypatch):
-    async def fake_agent(session, user_id, question, reports_, recent_asks, api_key):
+    async def fake_agent(session, user_id, question, reports_, recent_asks, api_key, **_kw):
         assert reports_ == []
         return "немає даних", CallStats(kind="ask", model="m"), 1
 
     monkeypatch.setattr(reports, "run_ask_agent", fake_agent)
     text = await reports.run_ask(session, "скільки я пробіг?", user_id=1)
     assert text == "немає даних"
+
+
+# ---------- plan_now: the near plan, read fresh (not from a stale report) ----------
+
+async def test_run_ask_feeds_todays_plan_and_a_plan_edit_misses_the_cache(session, monkeypatch):
+    """A daily report is a snapshot: after a plan edit it still names the old session. The
+    agent gets today's sessions straight from the DB, and a changed plan is a cache miss —
+    otherwise «що я сьогодні біжу?» replays the answer about the replaced session."""
+    import datetime as dt
+
+    from sqlalchemy import select
+
+    from app.db.models import PlannedWorkout
+
+    today = dt.date.today()
+    await _plan_with(
+        session,
+        {"date": today.isoformat(), "type": "tempo", "dist_km": 7.0},
+        {"date": (today + dt.timedelta(days=5)).isoformat(), "type": "long", "dist_km": 9.0},
+    )
+    seen = []
+
+    async def fake_agent(session_, user_id, question, reports_, recent_asks, api_key,
+                         plan_now=None, **_kw):
+        seen.append(plan_now)
+        return "ok", CallStats(kind="ask", model="m"), 1
+
+    monkeypatch.setattr(reports, "run_ask_agent", fake_agent)
+    await reports.run_ask(session, "що я сьогодні біжу?", user_id=1)
+    assert [s["type"] for s in seen[-1]["sessions"]] == ["tempo"]   # far session left out
+    assert "summary" not in seen[-1]["plan"]
+
+    w = (await session.execute(select(PlannedWorkout).where(
+        PlannedWorkout.date == today.isoformat()))).scalar_one()
+    w.type = "easy"
+    await session.commit()
+    await reports.run_ask(session, "що я сьогодні біжу?", user_id=1)
+    assert len(seen) == 2                                  # not a cache hit
+    assert seen[-1]["sessions"][0]["type"] == "easy"
+
+
+async def test_run_ask_agent_puts_plan_now_in_the_request(session, monkeypatch):
+    import json
+
+    got = {}
+
+    def fake(model, system, messages, tools, api_key, max_tokens):
+        got["content"] = json.loads(messages[0]["content"])
+        got["system"] = system
+        return _msg([_text_block("ok")], "end_turn"), CallStats(kind="ask", model=model)
+
+    monkeypatch.setattr(reports, "_complete_tools", fake)
+    plan_now = {"plan": {"goal": "general"}, "sessions": [{"date": "2026-12-01", "type": "easy"}]}
+    await reports.run_ask_agent(session, 1, "?", [], [], None, plan_now=plan_now)
+    assert got["content"]["plan_now"] == plan_now
+    assert "plan_now" in got["system"]
+
+
+async def test_run_ask_plan_now_is_none_without_a_plan(session):
+    assert await reports._ask_plan_now(session, 1) is None

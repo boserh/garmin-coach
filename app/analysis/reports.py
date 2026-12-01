@@ -829,6 +829,7 @@ async def run_ask_agent(
     reports: list, recent_asks: list, api_key: Optional[str],
     on_event: Optional[Callable[[str, dict], None]] = None,
     on_plan_change: Optional[Callable[[str], None]] = None,
+    plan_now: Optional[dict] = None,
 ) -> Tuple[str, CallStats, int]:
     """The EP-09 tool-use loop: up to ``MAX_ASK_ROUNDS`` round trips, each either
     answering (``stop_reason != "tool_use"``) or requesting one or more of
@@ -845,7 +846,12 @@ async def run_ask_agent(
     ``on_plan_change(instruction)`` offers the ``propose_plan_change`` tool (and the
     prompt section that explains it): a call records the request through it and tells
     the model the proposal will follow its reply. The caller runs the plan editor
-    afterwards — nothing about the plan changes in here."""
+    afterwards — nothing about the plan changes in here.
+
+    ``plan_now`` is the active plan's sessions for today and the next days, read from the
+    DB right now (see :func:`_ask_plan_now`). A daily report is a snapshot from when it was
+    written, so after a plan edit it still names the old session; without this the agent
+    answered «що я сьогодні біжу?» from that report, in one round, with no tool call."""
     model = MODEL_ASK
     tools = _ask_tools() + ([PLAN_CHANGE_TOOL] if on_plan_change else [])
     system = SYSTEM_ASK_TOOLS + (ASK_PLAN_CHANGE_SECTION if on_plan_change else "")
@@ -859,6 +865,8 @@ async def run_ask_agent(
     }
     if recent_asks:
         user_content["recent_qa"] = recent_asks
+    if plan_now:
+        user_content["plan_now"] = plan_now
     # EP-18: /ask is where "it doesn't know me" is felt most sharply — a question about a
     # recurring problem should be answered against a year of observation, not 7 days.
     profile_ctx = await profile_db.build_context(session, user_id)
@@ -916,6 +924,27 @@ async def run_ask_agent(
     return ASK_LIMIT_TEXT, total, MAX_ASK_ROUNDS
 
 
+ASK_PLAN_NOW_DAYS = 3   # today + the next two days: what «сьогодні/завтра/післязавтра» means
+
+
+async def _ask_plan_now(session, user_id: Optional[int]) -> Optional[dict]:
+    """The active plan's sessions from today through ``ASK_PLAN_NOW_DAYS - 1`` days ahead,
+    straight from the DB — the current truth about the near plan, which recent_reports
+    (snapshots) are not. ``None`` with no active plan. The plan's long ``summary`` is
+    dropped: ``get_training_plan`` is there when the question is about the program."""
+    from app.garmin import repository
+
+    today = dt.date.today()
+    res = await repository.query_training_plan(
+        session, user_id, date_from=today.isoformat(),
+        date_to=(today + dt.timedelta(days=ASK_PLAN_NOW_DAYS - 1)).isoformat(),
+    )
+    if not res.get("plan"):
+        return None
+    plan = {k: v for k, v in res["plan"].items() if k != "summary"}
+    return {**res, "plan": plan}
+
+
 async def run_ask(
     session,
     question: str,
@@ -948,8 +977,9 @@ async def run_ask(
 
     profile_ctx = await profile_db.build_context(session, user_id)
     away_ctx = await away_db.build_context(session, user_id)
+    plan_now = await _ask_plan_now(session, user_id)
     key = _ask_cache_key(reports, question, MODEL_ASK, recent_asks, last_data_date,
-                         profile_ctx, away_ctx)
+                         profile_ctx, away_ctx, plan_now)
     cached = await llm_cache.get(session, key)
     if cached is not None:
         logger.info(f"CLAUDE CACHE HIT  {MODEL_ASK} (ask)")
@@ -971,6 +1001,7 @@ async def run_ask(
             session, user_id, question, reports, recent_asks, api_key,
             **({"on_event": on_event} if on_event else {}),
             **({"on_plan_change": hand_over} if on_plan_change else {}),
+            **({"plan_now": plan_now} if plan_now else {}),
         )
     except AnalystError as e:
         await repository.log_report(
