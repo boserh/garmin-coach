@@ -346,8 +346,6 @@ async def ask(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     When the athlete asks for a change rather than about one («поміняй сьогоднішнє»), the
     agent hands it on (``propose_plan_change``): its answer goes out first, then the
     request runs through ``_plan_edit`` — the same proposal + ✅/❌ as ``/plan <текст>``."""
-    from app.garmin.credentials import load_credentials
-
     question = " ".join(ctx.args).strip()
     if not question:
         await update.message.reply_text(
@@ -355,6 +353,14 @@ async def ask(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         )
         return
     logger.info(f"CMD /ask {question[:60]}")
+    await _ask_question(update, ctx, question)
+
+
+async def _ask_question(update: Update, ctx: ContextTypes.DEFAULT_TYPE, question: str):
+    """The body of ``/ask`` — shared with plain (non-command) text, which the bot treats
+    as an ``/ask`` when no plan proposal is waiting for a follow-up."""
+    from app.garmin.credentials import load_credentials
+
     async with async_session_maker() as session:
         user = await _resolve_user(update, session)
         if user is None:
@@ -1766,8 +1772,8 @@ def _message_ref(sent) -> Optional[dict]:
 async def plan_followup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """ST-23: a plain (non-command) text message while a plan proposal is unconfirmed is
     a follow-up to it — so the user can just type «а чому саме субота?» or «краще 8 км»
-    instead of retyping ``/plan ...``. With no pending proposal the bot stays silent on
-    free text, exactly as before this handler existed."""
+    instead of retyping ``/plan ...``. With no pending proposal the text is a question
+    to the coach — handled exactly like ``/ask <text>``."""
     if update.message is None or not (update.message.text or "").strip():
         return
     text = update.message.text.strip()
@@ -1779,6 +1785,8 @@ async def plan_followup(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             return
         pending = await repository.get_pending_plan_edit(session, user.id)
     if not pending:
+        logger.info(f"TEXT→/ask {text[:60]}")
+        await _ask_question(update, ctx, text)
         return
     await _plan_edit(update, ctx, text)
 
