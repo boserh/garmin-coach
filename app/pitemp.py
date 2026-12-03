@@ -154,6 +154,72 @@ def read_loadavg(path: Path = LOADAVG) -> tuple[float, float, float]:
 
 # --- message -------------------------------------------------------------------------
 
+@dataclass(frozen=True)
+class Snapshot:
+    """One reading of every source. Each value is ``None`` when its read failed, and its
+    ``*_error`` then says why — so a caller renders what it got, never crashes."""
+    at: dt.datetime
+    temp_c: Optional[float] = None
+    temp_error: Optional[str] = None
+    throttle: Optional[ThrottleStatus] = None
+    throttle_missing: bool = False          # vcgencmd not installed — not an error
+    throttle_error: Optional[str] = None
+    load: Optional[tuple[float, float, float]] = None
+    load_error: Optional[str] = None
+
+
+def snapshot(
+    now: Optional[dt.datetime] = None,
+    *,
+    sysfs_path: Path = SYSFS_TEMP,
+    loadavg_path: Path = LOADAVG,
+    run: Runner = run_command,
+) -> Snapshot:
+    """Read temperature, throttling and load once. Never raises."""
+    fields: dict = {"at": now or dt.datetime.now().astimezone()}
+    try:
+        fields["temp_c"] = read_cpu_temp(sysfs_path, run)
+    except TempReadError as e:
+        fields["temp_error"] = str(e)
+    try:
+        status = read_throttled(run)
+        fields["throttle"] = status
+        fields["throttle_missing"] = status is None
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        fields["throttle_error"] = str(e) or type(e).__name__
+    try:
+        fields["load"] = read_loadavg(loadavg_path)
+    except (OSError, ValueError, IndexError) as e:
+        fields["load_error"] = str(e)
+    return Snapshot(**fields)
+
+
+def format_report(snap: Snapshot) -> str:
+    """The ``/temp`` message for one snapshot."""
+    lines = []
+    if snap.temp_c is not None:
+        lines.append(f"🌡 CPU: {snap.temp_c:.1f} °C")
+    else:
+        lines.append(f"❌ Не вдалося прочитати температуру CPU ({snap.temp_error})")
+
+    if snap.throttle_error is not None:
+        lines.append(f"❌ Не вдалося прочитати get_throttled ({snap.throttle_error})")
+    elif snap.throttle is None:
+        lines.append("⚡ Тротлінг: н/д (vcgencmd недоступний)")
+    else:
+        icon = "⚡" if snap.throttle.ok else "⚠️"
+        lines.append(f"{icon} Тротлінг: {snap.throttle.describe()}")
+
+    if snap.load is not None:
+        l1, l5, l15 = snap.load
+        lines.append(f"📊 Навантаження: {l1:.2f} / {l5:.2f} / {l15:.2f}")
+    else:
+        lines.append(f"❌ Не вдалося прочитати loadavg ({snap.load_error})")
+
+    lines.append(f"🕒 {snap.at.strftime('%Y-%m-%d %H:%M:%S %Z').rstrip()}")
+    return "\n".join(lines)
+
+
 def build_report(
     now: Optional[dt.datetime] = None,
     *,
@@ -162,29 +228,8 @@ def build_report(
     run: Runner = run_command,
 ) -> str:
     """The ``/temp`` message. Never raises — a failed source becomes its own error line."""
-    lines = []
-    try:
-        lines.append(f"🌡 CPU: {read_cpu_temp(sysfs_path, run):.1f} °C")
-    except TempReadError as e:
-        lines.append(f"❌ Не вдалося прочитати температуру CPU ({e})")
-
-    try:
-        status = read_throttled(run)
-        throttle = "н/д (vcgencmd недоступний)" if status is None else status.describe()
-        icon = "⚡" if status is None or status.ok else "⚠️"
-        lines.append(f"{icon} Тротлінг: {throttle}")
-    except (OSError, ValueError, subprocess.SubprocessError) as e:
-        lines.append(f"❌ Не вдалося прочитати get_throttled ({e or type(e).__name__})")
-
-    try:
-        l1, l5, l15 = read_loadavg(loadavg_path)
-        lines.append(f"📊 Навантаження: {l1:.2f} / {l5:.2f} / {l15:.2f}")
-    except (OSError, ValueError, IndexError) as e:
-        lines.append(f"❌ Не вдалося прочитати loadavg ({e})")
-
-    now = now or dt.datetime.now().astimezone()
-    lines.append(f"🕒 {now.strftime('%Y-%m-%d %H:%M:%S %Z').rstrip()}")
-    return "\n".join(lines)
+    return format_report(
+        snapshot(now, sysfs_path=sysfs_path, loadavg_path=loadavg_path, run=run))
 
 
 # --- history chart (collectd + rrdtool) ---------------------------------------------
@@ -199,6 +244,18 @@ LOAD_RRD = "load/load.rrd"                           # DS shortterm/midterm/long
 CHART_TIMEOUT_S = 20
 CHART_MAX_HOURS = 168          # collectd's default RRAs keep a week at fine resolution
 THROTTLE_LINE_C = 80           # Pi 4 firmware starts throttling the ARM here
+WARM_C = 70                    # "getting close" — 10 °C under the throttle line
+
+
+def temp_level(temp_c: Optional[float]) -> str:
+    """``ok`` / ``warm`` / ``hot`` (at or past the throttle line) / ``unknown``."""
+    if temp_c is None:
+        return "unknown"
+    if temp_c >= THROTTLE_LINE_C:
+        return "hot"
+    if temp_c >= WARM_C:
+        return "warm"
+    return "ok"
 LOAD_SCALE = 10                # load is drawn ×10 against the °C axis; right axis undoes it
 
 BinaryRunner = Callable[[Sequence[str]], bytes]

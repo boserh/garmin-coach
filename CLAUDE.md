@@ -321,6 +321,9 @@ app/
                              garmin-* units, secrets redacted, refused per call to non-admins
   pitemp.py                 Pi CPU temp (sysfs → vcgencmd fallback) + get_throttled decode + loadavg; injectable sources;
                             render_chart: `rrdtool graph` over collectd's RRDs → PNG
+  sysstatus.py              `systemctl show` for the garmin-* units (UNITS whitelist) — shared by
+                            mcp_logs and /admin/system; its own module because mcp_logs imports the
+                            optional `mcp` SDK the web app must not need
   deploy.py                 OPS-03: git pull + systemd restart subprocess wrappers, bot-triggered
   race.py                    EP-05: race-pack target/distance mapping + narration-context builder
   gear.py                     NF-15: shoe-mileage parsing (defensive) + wear-threshold/rewarn logic
@@ -394,7 +397,7 @@ app/
     live.py                         GET /live/{id}[/events] — a background job's page + SSE feed;
                                     start_button(): run a paid button as a live job
     checkups.py                     /checkups, /checkups/supplements
-    admin.py                          /ui DB browser — admin only
+    admin.py                          /ui DB browser, /admin/jobs, /admin/cache, /admin/system — admin only
   dependencies.py   shared deps (get_session)
 bot/
   main.py           product bot: register_handlers() + jobs, run_polling (garmin-bot.service)
@@ -487,6 +490,11 @@ That is an attention budget, not a cost one — see DESIGN_NOTES.
   `POST /settings/mcp/revoke` disconnects every MCP client holding a token (NF-08).
 - `GET /admin/users` — list/create users (admin only); `POST /admin/users/{id}/impersonate`
   starts a read-only borrowed session, `POST /impersonate/stop` ends it (see below).
+- `GET /admin/system?hours=N` — the Pi: temperature/throttling/load now (`app.pitemp.snapshot`,
+  same as the admin bot's `/temp`), collectd's chart inline as a PNG data URI (`render_chart`,
+  same as `/temp_chart`; a `ChartError` shows as text), `systemctl show` for the garmin-*
+  units + collectd (`app.sysstatus`). **Admin only; 0 Claude, 0 Garmin, writes nothing**
+  (guarded by `tests/test_admin_system.py`).
 - `GET /ui` + `GET /ui/{table}` + `/ui/{table}/{id}` — raw DB browser (whitelisted
   tables). **Admin only.**
 

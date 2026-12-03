@@ -1,0 +1,119 @@
+{% extends "_base.html" %}
+
+{% block title %}Система{% endblock %}
+
+{% block head %}
+  <style>
+    /* Page-private, sys- prefixed: class names are global (see CLAUDE.md). */
+    .sys-now td { overflow-wrap: anywhere; }
+    .sys-now th { white-space: nowrap; }
+    .sys-chart { display: block; width: 100%; height: auto; margin: 1rem 0;
+                 border-radius: 10px; }
+    .sys-scroll { overflow-x: auto; }
+    .sys-scroll .dtable td, .sys-scroll .dtable th { white-space: nowrap; }
+  </style>
+{% endblock %}
+
+{% block body %}
+  {% set active = 'system' %}
+  {% include "_nav.html" %}
+  <div class="wrap" style="max-width:56rem">
+    <p class="eyebrow">Адміністрування</p>
+    <h1 class="title" style="font-size:1.7rem">Raspberry Pi</h1>
+
+    {% include "_banners.html" %}
+
+    <h2 class="sec" style="font-size:1.1rem">Зараз</h2>
+    {% set pill = {'ok': 'ok', 'warm': 'wait', 'hot': 'hot', 'unknown': 'off'}[temp_level] %}
+    <table class="dtable sys-now">
+      <tr>
+        <th>CPU</th>
+        <td>
+          {% if snap.temp_c is not none %}
+            <span class="pill {{ pill }}">{{ '%.1f'|format(snap.temp_c) }} °C</span>
+            <span class="muted">поріг тротлінгу {{ throttle_line }} °C</span>
+          {% else %}
+            <span class="muted">не вдалося прочитати: {{ snap.temp_error }}</span>
+          {% endif %}
+        </td>
+      </tr>
+      <tr>
+        <th>Тротлінг</th>
+        <td>
+          {% if snap.throttle_error %}
+            <span class="muted">не вдалося прочитати: {{ snap.throttle_error }}</span>
+          {% elif snap.throttle is none %}
+            <span class="pill off">н/д</span> <span class="muted">vcgencmd недоступний</span>
+          {% elif snap.throttle.ok %}
+            <span class="pill ok">OK</span>
+          {% else %}
+            <span class="pill {{ 'hot' if snap.throttle.current else 'wait' }}">{{ snap.throttle.describe() }}</span>
+          {% endif %}
+        </td>
+      </tr>
+      <tr>
+        <th>Навантаження</th>
+        <td>
+          {% if snap.load %}
+            {{ '%.2f'|format(snap.load[0]) }} / {{ '%.2f'|format(snap.load[1]) }} / {{ '%.2f'|format(snap.load[2]) }}
+            <span class="muted">1 / 5 / 15 хв</span>
+          {% else %}
+            <span class="muted">не вдалося прочитати: {{ snap.load_error }}</span>
+          {% endif %}
+        </td>
+      </tr>
+      <tr><th>Виміряно</th><td>{{ snap.at.strftime('%Y-%m-%d %H:%M:%S') }}</td></tr>
+    </table>
+
+    <h2 class="sec" style="font-size:1.1rem">Температура й навантаження</h2>
+    <nav class="segbar" aria-label="Період графіка">
+      {% for h in hour_options %}
+        <a class="seg{% if h == hours %} on{% endif %}" href="?hours={{ h }}"
+           {% if h == hours %}aria-current="page"{% endif %}>{{ (h // 24) ~ ' дн' if h >= 168 else h ~ ' год' }}</a>
+      {% endfor %}
+    </nav>
+    {% if chart_b64 %}
+      <img class="sys-chart" src="data:image/png;base64,{{ chart_b64 }}" width="949" height="382"
+           alt="Температура CPU і навантаження за останні {{ hours }} год">
+    {% else %}
+      <div class="banner banner--muted" role="status">
+        <span class="bicon" aria-hidden="true">📉</span>
+        <div class="btext">{{ chart_error }}</div>
+      </div>
+    {% endif %}
+
+    <h2 class="sec" style="font-size:1.1rem">Сервіси</h2>
+    {% if services_error %}
+      <p class="muted">{{ services_error }}</p>
+    {% else %}
+    <div class="sys-scroll">
+      <table class="dtable">
+        <tr><th>сервіс</th><th>стан</th><th>з</th><th>рестартів</th><th>пам'ять</th></tr>
+        {% for s in services %}
+        <tr>
+          <td>{{ s.unit }}</td>
+          <td>
+            {% if s.error %}
+              <span class="pill hot">помилка</span> <span class="muted">{{ s.error }}</span>
+            {% elif s.LoadState == 'not-found' %}
+              <span class="pill off">не встановлено</span>
+            {% elif s.ActiveState == 'active' %}
+              <span class="pill ok">{{ s.SubState or 'active' }}</span>
+            {% elif s.ActiveState == 'failed' %}
+              <span class="pill hot">failed</span>
+            {% elif s.ActiveState in ('activating', 'deactivating', 'reloading') %}
+              <span class="pill wait">{{ s.ActiveState }}</span>
+            {% else %}
+              <span class="pill off">{{ s.ActiveState or '—' }}</span>
+            {% endif %}
+          </td>
+          <td>{{ s.since if s.ActiveState == 'active' else '' }}</td>
+          <td>{{ s.NRestarts or '' }}</td>
+          <td>{{ s.MemoryCurrent if s.MemoryCurrent and s.MemoryCurrent != '[not set]' else '' }}</td>
+        </tr>
+        {% endfor %}
+      </table>
+    </div>
+    {% endif %}
+  </div>
+{% endblock %}

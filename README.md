@@ -62,7 +62,8 @@ See `CLAUDE.md` for the full module map, architecture, and per-feature design no
 * Web dashboard (mobile-first): readiness, trends, upcoming plan, recent activities,
   monthly AI cost; a web chat with the coach (`/chat`)
 * Admin: raw DB browser (`/ui`), cache inspection/invalidation (`/admin/cache`,
-  hit-rate by kind + disk-cache sizes), job-run log, backup-freshness monitoring
+  hit-rate by kind + disk-cache sizes), job-run log, backup-freshness monitoring,
+  Raspberry Pi temperature/throttling/services page (`/admin/system`)
 * Aggressive data aggregation to minimize token usage/API cost; response caching
   (cross-process, DB-backed) avoids duplicate Claude calls entirely
 * Database history (SQLite/Postgres) for trends, cost tracking, and day-level caching
@@ -80,7 +81,7 @@ app/                 shared core + web layer
                      matching (plan-vs-actual), token_info
   analysis/          client/cache/reports/plans (Claude calls, split by concern) + prompts
   routers/           auth, dashboard, health, reports, history, plan, chat, checkups,
-                     settings, admin (/ui, /admin/cache, /admin/jobs)
+                     settings, admin (/ui, /admin/cache, /admin/jobs, /admin/system)
   weather.py         Open-Meteo geocode + forecast
   charts.py          inline-SVG chart helpers
   race.py, gap.py, injury.py, health.py, baselines.py, multisport.py,
@@ -258,7 +259,8 @@ these; every other chat gets "⛔ Цей бот лише для власника
 The interval is read when a report is scheduled, so after changing it in `.env`
 restart `garmin-admin-bot.service`. All four show up in the bot's `/` menu
 (`setMyCommands`). `vcgencmd` needs the service user in the `video` group on
-Raspberry Pi OS; without it the temperature still comes from sysfs.
+Raspberry Pi OS; without it the temperature still comes from sysfs. The same holds for
+`/admin/system`, which runs in the web service's process (`garmin-web.service`).
 
 #### Temperature history (collectd + rrdtool), one-time setup on the Pi
 
@@ -334,6 +336,10 @@ has written anything, `/temp_chart` says what's missing instead of failing. The 
   admin can see a user's own pages, `POST /impersonate/stop` hands the session back
 * `GET /admin/cache` — llm_cache + Garmin disk-cache stats/hit-rate + purge actions (admin only)
 * `GET /admin/jobs` — recent scheduled-job run log (admin only)
+* `GET /admin/system?hours=6` — the Pi itself (admin only): CPU temperature, throttling
+  and load now (same reader as the bot's `/temp`), the collectd chart for 1 h / 6 h /
+  24 h / 7 days (same as `/temp_chart`), and the state of the `garmin-*` services and
+  collectd. No Claude, no Garmin, writes nothing
 * `GET /ui` — raw DB browser across all users (admin only)
 
 Auth is a signed cookie session established at `/login`; there are no API tokens.

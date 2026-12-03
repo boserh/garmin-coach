@@ -40,19 +40,9 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from app.core.config import settings
 from app.db import users
 from app.db.base import async_session_maker
+from app.sysstatus import UNITS, parse_show, unit_status  # noqa: F401 (re-exported)
 
 logger = logging.getLogger("mcp.logs")
-
-# The units journal/status may be asked about. A whitelist, not a pattern: the name goes
-# into an argv, and "any unit on the box" (sshd, the tunnel) is not this server's to show.
-UNITS = (
-    "garmin-bot",
-    "garmin-admin-bot",
-    "garmin-web",
-    "garmin-mcp",
-    "garmin-mcp-notify",
-    "garmin-backup",
-)
 
 LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
@@ -411,20 +401,6 @@ async def read_journal(
     return result
 
 
-_STATUS_PROPS = ("ActiveState", "SubState", "Result", "NRestarts",
-                 "ActiveEnterTimestamp", "ExecMainStartTimestamp", "ExecMainStatus",
-                 "MainPID", "MemoryCurrent", "LoadState")
-
-
-def parse_show(text: str) -> dict[str, str]:
-    out = {}
-    for line in text.splitlines():
-        key, sep, value = line.partition("=")
-        if sep:
-            out[key] = value
-    return out
-
-
 async def service_status(unit: Optional[str] = None) -> dict:
     """Is each Bihun service running, since when, how often has it restarted?
 
@@ -436,16 +412,10 @@ async def service_status(unit: Optional[str] = None) -> dict:
     out = {}
     for name in names:
         try:
-            proc = await asyncio.to_thread(
-                _run, ["systemctl", "show", name, "--property=" + ",".join(_STATUS_PROPS)]
-            )
+            props = await asyncio.to_thread(unit_status, name, _run)
         except FileNotFoundError:
             raise ValueError("systemctl is not available on this host.") from None
-        props = parse_show(proc.stdout)
-        mem = props.get("MemoryCurrent", "")
-        if mem.isdigit():
-            props["MemoryCurrent"] = f"{int(mem) / 1_048_576:.1f} MiB"
-        out[name.removesuffix(".service")] = props or {"error": proc.stderr.strip()[:300]}
+        out[name.removesuffix(".service")] = props
     logger.info("LOGS: %s service_status %s", who, unit or "all")
     return {"now": dt.datetime.now().isoformat(sep=" ", timespec="seconds"),
             "services": out}
