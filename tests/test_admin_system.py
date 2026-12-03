@@ -168,3 +168,78 @@ def test_unit_status_reports_stderr_when_empty():
         return subprocess.CompletedProcess(argv, 1, stdout="", stderr="Failed to connect")
 
     assert sysstatus.unit_status("x.service", run) == {"error": "Failed to connect"}
+
+
+# --- /proc fallbacks: memory without the memory cgroup, reload-in-place -----------------
+
+def _fake_proc(root, procs, btime=1_796_000_000):
+    """procs: {pid: (start_seconds_after_boot, rss_kb, [child pids])}."""
+    import os
+
+    hz = os.sysconf("SC_CLK_TCK")
+    root.mkdir(exist_ok=True)
+    (root / "stat").write_text(f"cpu 1 2 3\nbtime {btime}\n")
+    for pid, (start_s, rss_kb, kids) in procs.items():
+        d = root / str(pid)
+        (d / "task" / str(pid)).mkdir(parents=True)
+        (d / "task" / str(pid) / "children").write_text(" ".join(map(str, kids)))
+        fields = ["0"] * 18 + [str(int(start_s * hz)), "0", "0"]
+        (d / "stat").write_text(f"{pid} (gunicorn: m) aster) S " + " ".join(fields) + "\n")
+        (d / "status").write_text(f"Name:\tgunicorn\nVmRSS:\t{rss_kb} kB\n")
+    return root
+
+
+def _show(text):
+    def run(argv):
+        return subprocess.CompletedProcess(argv, 0, stdout=text, stderr="")
+
+    return run
+
+
+def test_memory_falls_back_to_rss_of_the_tree(tmp_path):
+    proc = _fake_proc(tmp_path / "proc", {100: (10, 30_720, [101]), 101: (11, 51_200, [])})
+    props = sysstatus.unit_status(
+        "garmin-web.service", _show("MainPID=100\nMemoryCurrent=[not set]\n"), proc)
+    assert props["MemoryCurrent"] == "80.0 MiB (RSS)"      # 30 + 50 MiB, children counted
+    assert "ReloadedAt" not in props                       # worker started with the master
+
+
+def test_cgroup_memory_wins_when_systemd_has_it(tmp_path):
+    proc = _fake_proc(tmp_path / "proc", {100: (10, 30_720, [])})
+    props = sysstatus.unit_status(
+        "garmin-bot.service", _show("MainPID=100\nMemoryCurrent=104857600\n"), proc)
+    assert props["MemoryCurrent"] == "100.0 MiB"
+
+
+def test_reload_in_place_is_detected(tmp_path):
+    # master up since boot+10 s, its worker respawned by a SIGHUP 9 days later
+    proc = _fake_proc(tmp_path / "proc",
+                      {100: (10, 30_720, [102]), 102: (9 * 86_400, 51_200, [])})
+    props = sysstatus.unit_status(
+        "garmin-web.service", _show("MainPID=100\nMemoryCurrent=[not set]\n"), proc)
+    expect = dt.datetime.fromtimestamp(1_796_000_000 + 9 * 86_400)
+    assert props["ReloadedAt"] == expect.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def test_no_main_pid_reads_no_proc(tmp_path):
+    props = sysstatus.unit_status(
+        "garmin-backup.service", _show("MainPID=0\nMemoryCurrent=[not set]\n"),
+        tmp_path / "nope")
+    assert props["MemoryCurrent"] == "[not set]"
+    assert "ReloadedAt" not in props
+
+
+def test_page_shows_reload_and_timer_states(auth_client, sources):
+    sources["units"] = {
+        "garmin-web.service": {
+            "LoadState": "loaded", "ActiveState": "active", "SubState": "running",
+            "ActiveEnterTimestamp": "Tue 2026-11-24 16:45:29 CET", "NRestarts": "0",
+            "MemoryCurrent": "118.4 MiB (RSS)", "ReloadedAt": "2026-12-03 11:50:58"},
+        "garmin-backup.service": {
+            "LoadState": "loaded", "ActiveState": "inactive", "SubState": "dead",
+            "Result": "success", "ExecMainStartTimestamp": "Thu 2026-12-03 03:15:01 CET"},
+    }
+    html = auth_client.get("/admin/system").text
+    assert "2026-11-24 16:45:29" in html and "reload 2026-12-03 11:50:58" in html
+    assert "118.4 MiB (RSS)" in html
+    assert "чекає таймер" in html and "запуск 2026-12-03 03:15:01" in html
