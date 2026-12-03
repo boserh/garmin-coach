@@ -342,6 +342,12 @@ class Settings(BaseSettings):
     # only once the sudoers grant (deploy/sudoers-garmin-deploy) is installed.
     DEPLOY_ENABLED: bool = False
 
+    # --- Raspberry Pi temperature reports (admin bot /temp_on) ---
+    # Minutes between the periodic /temp reports a chat turns on with /temp_on (bot.pitemp).
+    # Read at schedule time: a change applies to reports enabled (or restored) after a
+    # restart. Values below 1 are treated as 1.
+    PI_TEMP_INTERVAL_MIN: int = 30
+
     # --- Shoe mileage tracker (NF-15) ---
     # A pure-Python, zero-LLM tracker (app.gear): the morning tick refreshes the gear roster
     # + Garmin's own per-gear lifetime mileage (no local activity-gear linking — see the
