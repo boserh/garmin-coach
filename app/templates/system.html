@@ -101,13 +101,23 @@
               <span class="pill ok">{{ s.SubState or 'active' }}</span>
             {% elif s.ActiveState == 'failed' %}
               <span class="pill hot">failed</span>
+            {% elif s.ActiveState == 'inactive' and s.Result == 'success' and s.last_run %}
+              {# a timer-driven oneshot (garmin-backup) between runs — that's its healthy state #}
+              <span class="pill ok">чекає таймер</span>
             {% elif s.ActiveState in ('activating', 'deactivating', 'reloading') %}
               <span class="pill wait">{{ s.ActiveState }}</span>
             {% else %}
               <span class="pill off">{{ s.ActiveState or '—' }}</span>
             {% endif %}
           </td>
-          <td>{{ s.since if s.ActiveState == 'active' else '' }}</td>
+          <td>
+            {% if s.ActiveState == 'active' %}
+              {{ s.since }}
+              {% if s.ReloadedAt %}<br><span class="muted">reload {{ s.ReloadedAt }}</span>{% endif %}
+            {% elif s.last_run %}
+              <span class="muted">запуск {{ s.last_run }}</span>
+            {% endif %}
+          </td>
           <td>{{ s.NRestarts or '' }}</td>
           <td>{{ s.MemoryCurrent if s.MemoryCurrent and s.MemoryCurrent != '[not set]' else '' }}</td>
         </tr>

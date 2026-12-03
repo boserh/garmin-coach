@@ -356,6 +356,12 @@ SYSTEM_UNITS = (*sysstatus.UNITS, "collectd")
 SYSTEM_HOURS = (1, 6, 24, 168)
 
 
+def _short_ts(value: str) -> str:
+    """systemd's "Thu 2026-12-03 11:19:26 CET" → "2026-12-03 11:19:26"."""
+    parts = value.split()
+    return " ".join(parts[1:3]) if len(parts) >= 3 else value
+
+
 def _services() -> "tuple[list[dict], str | None]":
     """``systemctl show`` for every unit, or an error when there is no systemctl here."""
     rows = []
@@ -366,10 +372,8 @@ def _services() -> "tuple[list[dict], str | None]":
             return [], "systemctl недоступний на цьому хості."
         except Exception as e:  # one odd unit must not take the page down
             props = {"error": str(e)}
-        since = props.get("ActiveEnterTimestamp", "")
-        # "Thu 2026-12-03 11:19:26 CET" → "2026-12-03 11:19:26"
-        parts = since.split()
-        props["since"] = " ".join(parts[1:3]) if len(parts) >= 3 else since
+        props["since"] = _short_ts(props.get("ActiveEnterTimestamp", ""))
+        props["last_run"] = _short_ts(props.get("ExecMainStartTimestamp", ""))
         rows.append({"unit": unit, **props})
     return rows, None
 
