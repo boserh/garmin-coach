@@ -5,7 +5,8 @@ Run with::
     ./venv/bin/python -m bot.admin_main
 
 Carries only the hidden system/admin commands — ``/deploy`` (OPS-03: git pull +
-service restart) and the ``/test_*`` debug commands — under a separate bot identity.
+service restart), the ``/test_*`` debug commands and the Raspberry Pi ``/temp``,
+``/temp_on``, ``/temp_off`` readout (``bot.pitemp``) — under a separate bot identity.
 This keeps deploy + debug traffic off the main coaching bot (``bot.main``) and lets
 deploy restart the whole stack without the main product bot being the thing triggering
 it. Shares the exact same handlers (``bot.handlers``), codebase and DB — different
@@ -17,7 +18,8 @@ registered admin can't drive deploy/test from here. The bot token comes from
 ``TELEGRAM_ADMIN_BOT_TOKEN`` (``.env``); unset → this process refuses to start.
 
 The scheduled jobs (morning report, digest, plan sync, …) stay on ``bot.main`` — this
-process runs no JobQueue work of its own beyond the on-demand ``/test_on`` tick.
+process runs no JobQueue work of its own beyond the on-demand ``/test_on`` tick and
+the ``/temp_on`` reports (persisted in ``bot_state``, restored in ``_post_init``).
 """
 import logging
 
@@ -36,7 +38,7 @@ from app.core import logging as app_logging
 from app.core.config import settings
 from app.db.base import async_session_maker, init_db
 from app.db.models import User
-from bot import handlers
+from bot import handlers, pitemp
 
 app_logging.setup()
 logger = logging.getLogger("bot")
@@ -78,7 +80,7 @@ async def _owner_only(update: Update, ctx) -> None:
 
 
 def register_admin_handlers(app: Application) -> None:
-    """Wire the owner gate + the hidden system/admin commands (/deploy + /test_*)."""
+    """Wire the owner gate + the hidden system/admin commands (/deploy, /test_*, /temp*)."""
     # Runs before every handler below; refuses anyone but the first user.
     app.add_handler(TypeHandler(Update, _owner_only), group=-1)
 
@@ -90,6 +92,10 @@ def register_admin_handlers(app: Application) -> None:
     # inside the handler + callback (defense in depth); DEPLOY_ENABLED still gates it.
     app.add_handler(CommandHandler("deploy", handlers.deploy))
     app.add_handler(CallbackQueryHandler(handlers.deploy_callback, pattern=r"^deploy:"))
+    # Raspberry Pi temperature: one-off readout + per-chat periodic reports (bot.pitemp).
+    app.add_handler(CommandHandler("temp", pitemp.temp))
+    app.add_handler(CommandHandler("temp_on", pitemp.temp_on))
+    app.add_handler(CommandHandler("temp_off", pitemp.temp_off))
     app.add_error_handler(handlers.on_error)
 
 
@@ -104,7 +110,12 @@ async def _post_init(application: Application) -> None:
         BotCommand("test_digest", "Форс тижневого підсумку зараз"),
         BotCommand("test_on", "Тестова джоба: ранковий звіт кожні N хв"),
         BotCommand("test_off", "Вимкнути тестову джобу"),
+        BotCommand("temp", "Температура Pi, тротлінг, навантаження"),
+        BotCommand("temp_on", "Автозвіт температури кожні N хв"),
+        BotCommand("temp_off", "Вимкнути автозвіт температури"),
     ])
+    # /temp_on state lives in bot_state — bring enabled periodic reports back.
+    await pitemp.restore_temp_jobs(application.job_queue)
 
 
 def main() -> None:

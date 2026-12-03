@@ -96,7 +96,8 @@ bot/                 Telegram front-end
   jobs.py            morning_job, plan_sync_job, plan_adapt_job, weather_plan_job,
                      weekly_digest_job, sleep_nudge_job
   main.py            product-bot entrypoint (python -m bot.main)
-  admin_main.py      separate admin-bot entrypoint (/deploy + /test_* only)
+  admin_main.py      separate admin-bot entrypoint (/deploy, /test_*, /temp*)
+  pitemp.py          admin-bot /temp, /temp_on, /temp_off (Raspberry Pi temperature)
 alembic/             database migrations
 deploy/              systemd units (garmin-bot, garmin-web, garmin-admin-bot, backups)
 tests/               pytest suite
@@ -138,7 +139,7 @@ Create a `.env` file:
 APP_SECRET_KEY=...
 # The single Telegram bot identity (global)
 TELEGRAM_BOT_TOKEN=xxxxxxxx
-# Optional separate admin/system bot identity: /deploy + /test_* commands
+# Optional separate admin/system bot identity: /deploy, /test_*, /temp* commands
 TELEGRAM_ADMIN_BOT_TOKEN=xxxxxxxx
 
 # Seed-only: imported per-user by `create-user --seed-env`, then managed in /settings
@@ -180,6 +181,7 @@ radar tuning, fueling/sleep-nudge/gear-wear thresholds, and more):
 | `SLEEP_NUDGE` | `True` | Master on/off for the evening sleep-debt nudge |
 | `GEAR_WEAR_KM` | `700` | Mileage threshold for the "replace your shoes" DM (`0` disables) |
 | `DEPLOY_ENABLED` | `False` | Master on/off for the admin-only `/deploy` bot command |
+| `PI_TEMP_INTERVAL_MIN` | `30` | Minutes between the admin bot's periodic `/temp_on` reports (min 1) |
 
 `llm_cache`/`bot_state` are DB tables now — there's no `CLAUDE_CACHE_FILE`/`STATE_FILE`
 env var; that state is shared automatically between the bot and web processes.
@@ -229,6 +231,29 @@ Then log in at `/login`; manage credentials at `/settings`, users at `/admin/use
 
 The web app also creates its tables on startup, so it runs zero-config before the
 first `alembic upgrade head`.
+
+### Admin bot: Raspberry Pi temperature
+
+The admin bot (`python -m bot.admin_main`, `TELEGRAM_ADMIN_BOT_TOKEN`) also reports the
+Pi's health. Its existing owner gate applies: only the chat linked to the **first user**
+(lowest `users.id`, the bootstrap admin — link it via `/settings` or `/start`) can use
+these; every other chat gets "⛔ Цей бот лише для власника." and nothing runs.
+
+* `/temp` — CPU temperature (°C, one decimal) from
+  `/sys/class/thermal/thermal_zone0/temp`, falling back to `vcgencmd measure_temp`;
+  `vcgencmd get_throttled` decoded into current / since-boot under-voltage, frequency
+  cap, throttling and soft-temp-limit flags ("OK" when `0x0`, "н/д" without `vcgencmd`);
+  load average from `/proc/loadavg`; a timestamp. A source that can't be read becomes
+  an error line, never a crash.
+* `/temp_on` — the same report to this chat every `PI_TEMP_INTERVAL_MIN` minutes
+  (default 30). Persisted in `bot_state` (`pitemp:<chat_id>`) and restored when the
+  admin bot starts; a second `/temp_on` doesn't add a second job.
+* `/temp_off` — stop it (says so if it wasn't on).
+
+The interval is read when a report is scheduled, so after changing it in `.env`
+restart `garmin-admin-bot.service`. All three show up in the bot's `/` menu
+(`setMyCommands`). `vcgencmd` needs the service user in the `video` group on
+Raspberry Pi OS; without it the temperature still comes from sysfs.
 
 ### Admin CLI
 
