@@ -3,6 +3,11 @@
 Whitelisted models only (no arbitrary SQL). Token-gated like the other data
 endpoints; the token can be passed as ``?token=`` so plain browser links work.
 """
+import asyncio
+import base64
+import datetime as dt
+import functools
+from pathlib import Path
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
@@ -22,9 +27,13 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import pitemp, sysstatus
+from app.banners import banner
 from app.charts import run_charts as _run_charts
 from app.charts import series as _series
 from app.core.auth import require_admin
+from app.core.config import settings
+from app.core.tz import user_tz
 from app.db import llm_cache
 from app.db.models import (
     ActivityRecord,
@@ -339,6 +348,82 @@ async def ui_row(
             "analysis": getattr(obj, "analysis", None),
             "token": request.query_params.get("token", ""),
         },
+    )
+
+
+# The units /admin/system shows: ours, plus collectd (the chart's data source).
+SYSTEM_UNITS = (*sysstatus.UNITS, "collectd")
+SYSTEM_HOURS = (1, 6, 24, 168)
+
+
+def _services() -> "tuple[list[dict], str | None]":
+    """``systemctl show`` for every unit, or an error when there is no systemctl here."""
+    rows = []
+    for unit in SYSTEM_UNITS:
+        try:
+            props = sysstatus.unit_status(unit + ".service")
+        except FileNotFoundError:
+            return [], "systemctl недоступний на цьому хості."
+        except Exception as e:  # one odd unit must not take the page down
+            props = {"error": str(e)}
+        since = props.get("ActiveEnterTimestamp", "")
+        # "Thu 2026-12-03 11:19:26 CET" → "2026-12-03 11:19:26"
+        parts = since.split()
+        props["since"] = " ".join(parts[1:3]) if len(parts) >= 3 else since
+        rows.append({"unit": unit, **props})
+    return rows, None
+
+
+@router.get("/admin/system", response_class=HTMLResponse)
+async def admin_system(
+    request: Request,
+    hours: int = Query(6),
+    user: User = Depends(require_admin),
+):
+    """The Pi itself: temperature/throttling/load now (``/temp``), collectd's history chart
+    (``/temp_chart``) and the services. 0 Claude, 0 Garmin, 0 DB writes; every subprocess
+    runs off the event loop."""
+    hours = max(1, min(hours, pitemp.CHART_MAX_HOURS))
+    tz = user_tz(user)
+    snap, services = await asyncio.gather(
+        asyncio.to_thread(pitemp.snapshot, dt.datetime.now(tz)),
+        asyncio.to_thread(_services),
+    )
+    service_rows, services_error = services
+
+    chart_b64, chart_error = None, None
+    try:
+        png = await asyncio.to_thread(
+            pitemp.render_chart, hours, Path(settings.PI_TEMP_RRD_DIR),
+            functools.partial(pitemp.run_binary, tz=str(tz)), tz=str(tz))
+        chart_b64 = base64.b64encode(png).decode()
+    except pitemp.ChartError as e:
+        chart_error = str(e)
+
+    notices = []
+    level = pitemp.temp_level(snap.temp_c)
+    if level == "hot":
+        notices.append(banner("danger", f"CPU {snap.temp_c:.1f} °C — на порозі тротлінгу "
+                              f"({pitemp.THROTTLE_LINE_C} °C).", icon="🔥"))
+    elif level == "warm":
+        notices.append(banner("warn", f"CPU {snap.temp_c:.1f} °C — до порогу тротлінгу "
+                              f"({pitemp.THROTTLE_LINE_C} °C) лишилось мало.", icon="🌡"))
+    if snap.throttle is not None and snap.throttle.current:
+        notices.append(banner("danger", "Зараз: " + ", ".join(snap.throttle.current) + ".",
+                              icon="⚠️"))
+    elif snap.throttle is not None and snap.throttle.since_boot:
+        notices.append(banner("warn", "Від завантаження було: "
+                              + ", ".join(snap.throttle.since_boot) + ".", icon="⚠️"))
+
+    return templates.TemplateResponse(
+        request, "system.html",
+        {"user": user, "base": "/ui", "title": "Система",
+         "token": request.query_params.get("token", ""),
+         "snap": snap, "temp_level": level, "throttle_line": pitemp.THROTTLE_LINE_C,
+         "hours": hours, "hour_options": SYSTEM_HOURS,
+         "chart_b64": chart_b64, "chart_error": chart_error,
+         "services": service_rows, "services_error": services_error,
+         "banners": notices},
     )
 
 

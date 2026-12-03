@@ -301,6 +301,21 @@ async def test_job_survives_send_failure(monkeypatch):
 # --- /temp_chart: rrdtool over collectd's RRDs ----------------------------------------
 
 PNG = b"\x89PNG\r\n\x1a\nfake"
+NOW_TS = 1_796_300_000
+LASTUPDATE_OK = f" value\n\n{NOW_TS - 60}: 48.3\n".encode()
+
+
+def _rrd(graph=PNG, lastupdate=LASTUPDATE_OK, seen=None):
+    """Fake rrdtool: ``lastupdate`` and ``graph`` answers (bytes, or an exception)."""
+    def run(argv):
+        if seen is not None:
+            seen.append(list(argv))
+        out = lastupdate if argv[1] == "lastupdate" else graph
+        if isinstance(out, BaseException):
+            raise out
+        return out
+
+    return run
 
 
 @pytest.fixture
@@ -331,13 +346,10 @@ def test_chart_argv_escapes_colons_in_paths():
 
 def test_render_chart_returns_png_and_clamps_hours(rrd_dir):
     seen = []
-
-    def run(argv):
-        seen.append(argv)
-        return PNG
-
-    assert pitemp.render_chart(6, rrd_dir, run) == PNG
-    pitemp.render_chart(10_000, rrd_dir, run)
+    run = _rrd(seen=seen)
+    assert pitemp.render_chart(6, rrd_dir, run, now=NOW_TS) == PNG
+    assert seen[0][:2] == ["rrdtool", "lastupdate"]
+    pitemp.render_chart(10_000, rrd_dir, run, now=NOW_TS)
     assert seen[-1][seen[-1].index("--start") + 1] == f"-{pitemp.CHART_MAX_HOURS}h"
 
 
@@ -347,24 +359,49 @@ def test_render_chart_without_collectd_data(tmp_path):
 
 
 def test_render_chart_without_rrdtool(rrd_dir):
-    def run(argv):
-        raise FileNotFoundError("rrdtool")
-
+    run = _rrd(lastupdate=FileNotFoundError("rrdtool"))
     with pytest.raises(pitemp.ChartError, match="rrdtool не встановлено"):
-        pitemp.render_chart(6, rrd_dir, run)
+        pitemp.render_chart(6, rrd_dir, run, now=NOW_TS)
 
 
 def test_render_chart_rrdtool_error_carries_stderr(rrd_dir):
-    def run(argv):
-        raise subprocess.CalledProcessError(1, argv, stderr=b"ERROR: opening x.rrd")
-
+    err = subprocess.CalledProcessError(1, "rrdtool", stderr=b"ERROR: opening x.rrd")
     with pytest.raises(pitemp.ChartError, match="opening x.rrd"):
-        pitemp.render_chart(6, rrd_dir, run)
+        pitemp.render_chart(6, rrd_dir, _rrd(graph=err), now=NOW_TS)
 
 
 def test_render_chart_rejects_non_png(rrd_dir):
     with pytest.raises(pitemp.ChartError):
-        pitemp.render_chart(6, rrd_dir, lambda argv: b"not a png")
+        pitemp.render_chart(6, rrd_dir, _rrd(graph=b"not a png"), now=NOW_TS)
+
+
+def test_parse_lastupdate():
+    assert pitemp.parse_lastupdate(" value\n\n1796293302: 50\n") == 1796293302
+    assert pitemp.parse_lastupdate(
+        " shortterm midterm longterm\n\n1796293302: 0.3 0.2 0.1\n") == 1796293302
+    # created, never written: creation time with every value U → no sample
+    assert pitemp.parse_lastupdate(" value\n\n1796293291: U\n") is None
+    with pytest.raises(ValueError):
+        pitemp.parse_lastupdate("garbage")
+
+
+def test_render_chart_explains_freshly_created_files(rrd_dir):
+    """The screenshot case: collectd just started, files exist, nothing flushed yet →
+    a sentence about the write cache instead of an all-nan chart."""
+    seen = []
+    run = _rrd(lastupdate=b" value\n\n1796293291: U\n", seen=seen)
+    with pytest.raises(pitemp.ChartError, match="ще не записав жодного значення"):
+        pitemp.render_chart(1, rrd_dir, run, now=NOW_TS)
+    assert all(a[1] != "graph" for a in seen)
+
+
+def test_render_chart_explains_stale_data(rrd_dir):
+    stale = f" value\n\n{NOW_TS - 3 * 3600}: 48.3\n".encode()
+    with pytest.raises(pitemp.ChartError, match="востаннє записав 2026-"):
+        pitemp.render_chart(1, rrd_dir, _rrd(lastupdate=stale), tz="Europe/Warsaw",
+                            now=NOW_TS)
+    # …but a 6 h window still covers it, so that one draws
+    assert pitemp.render_chart(6, rrd_dir, _rrd(lastupdate=stale), now=NOW_TS) == PNG
 
 
 def test_render_chart_with_real_rrdtool(tmp_path):
@@ -412,7 +449,7 @@ def _chart_update():
 async def test_temp_chart_defaults_to_six_hours(monkeypatch):
     calls = []
 
-    def fake_render(hours, rrd_dir, run):
+    def fake_render(hours, rrd_dir, run, tz=None):
         calls.append((hours, rrd_dir))
         return PNG
 
@@ -427,14 +464,14 @@ async def test_temp_chart_defaults_to_six_hours(monkeypatch):
 async def test_temp_chart_takes_hours_argument(monkeypatch):
     seen = []
     monkeypatch.setattr(pitemp, "render_chart",
-                        lambda hours, rrd_dir, run: seen.append(hours) or PNG)
+                        lambda hours, rrd_dir, run, tz=None: seen.append(hours) or PNG)
     await bot_pitemp.temp_chart(_chart_update(), SimpleNamespace(args=["12"]))
     assert seen == [12]
 
 
 @pytest.mark.parametrize("arg", ["abc", "0", "1000"])
 async def test_temp_chart_rejects_bad_hours(monkeypatch, arg):
-    monkeypatch.setattr(pitemp, "render_chart", lambda *a: pytest.fail("rendered"))
+    monkeypatch.setattr(pitemp, "render_chart", lambda *a, **kw: pytest.fail("rendered"))
     upd = _chart_update()
     await bot_pitemp.temp_chart(upd, SimpleNamespace(args=[arg]))
     assert "Використання" in upd.effective_message.replies[-1]
@@ -442,7 +479,7 @@ async def test_temp_chart_rejects_bad_hours(monkeypatch, arg):
 
 
 async def test_temp_chart_explains_missing_history(monkeypatch):
-    def boom(*a):
+    def boom(*a, **kw):
         raise pitemp.ChartError("Немає історії: collectd")
 
     monkeypatch.setattr(pitemp, "render_chart", boom)

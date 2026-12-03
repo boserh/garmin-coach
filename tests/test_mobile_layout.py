@@ -68,7 +68,7 @@ _PROBE = """() => {
 }"""
 
 
-def test_pages_do_not_scroll_horizontally_on_a_phone(client, tmp_path):
+def test_pages_do_not_scroll_horizontally_on_a_phone(client, tmp_path, monkeypatch):
     browser_path = chromium_path()
     if not browser_path:
         pytest.skip("no chromium binary available")
@@ -105,6 +105,24 @@ def test_pages_do_not_scroll_horizontally_on_a_phone(client, tmp_path):
     # row carrying two email addresses and a button — the shape that overflows first.
     _seed_user(email="layout-admin@example.com", password="pw", is_admin=True)
     client.post("/login", data={"email": "layout-admin@example.com", "password": "pw"})
+    # /admin/system twice: with the collectd chart (a 949px-wide image) and without it —
+    # the explanation that replaces it carries a long unbroken file path.
+    from app import pitemp
+    monkeypatch.setattr(pitemp, "render_chart",
+                        lambda *a, **kw: b"\x89PNG\r\n\x1a\nlayout-test")
+    files.update(stage_pages(client, tmp_path, {"admin_system": "/admin/system"}))
+
+    def no_history(*a, **kw):
+        raise pitemp.ChartError(
+            "Немає історії: /var/lib/collectd/rrd/localhost/thermal-thermal_zone0/"
+            "temperature.rrd не знайдено. collectd встановлено й запущено?")
+
+    monkeypatch.setattr(pitemp, "render_chart", no_history)
+    files.update(stage_pages(client, tmp_path, {"admin_system_nochart": "/admin/system"}))
+    # Staged as the admin, not a /login redirect — a guard measuring the wrong page passes
+    # on nothing.
+    assert "Raspberry Pi" in files["admin_system"].read_text()
+    assert "Немає історії" in files["admin_system_nochart"].read_text()
     client.post(f"/admin/users/{_user_id(email)}/impersonate")
     files.update(stage_pages(client, tmp_path, {"dashboard_impersonated": "/dashboard"}))
     client.post("/impersonate/stop")
