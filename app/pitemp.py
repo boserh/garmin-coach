@@ -18,6 +18,7 @@ source can't take the whole message (or the periodic job) down with it.
 from __future__ import annotations
 
 import datetime as dt
+import os
 import re
 import shutil
 import subprocess
@@ -183,3 +184,104 @@ def build_report(
     now = now or dt.datetime.now().astimezone()
     lines.append(f"🕒 {now.strftime('%Y-%m-%d %H:%M:%S %Z').rstrip()}")
     return "\n".join(lines)
+
+
+# --- history chart (collectd + rrdtool) ---------------------------------------------
+#
+# The Pi keeps no temperature history of its own; collectd (deploy/collectd/collectd.conf)
+# samples it into two fixed-size RRD files and ``rrdtool graph`` draws the PNG. Nothing
+# here stores anything — the bot only asks rrdtool for a picture.
+
+RRD_DIR = Path("/var/lib/collectd/rrd/localhost")
+TEMP_RRD = "thermal-thermal_zone0/temperature.rrd"   # DS "value", °C
+LOAD_RRD = "load/load.rrd"                           # DS shortterm/midterm/longterm
+CHART_TIMEOUT_S = 20
+CHART_MAX_HOURS = 168          # collectd's default RRAs keep a week at fine resolution
+THROTTLE_LINE_C = 80           # Pi 4 firmware starts throttling the ARM here
+LOAD_SCALE = 10                # load is drawn ×10 against the °C axis; right axis undoes it
+
+BinaryRunner = Callable[[Sequence[str]], bytes]
+
+
+class ChartError(RuntimeError):
+    """The chart can't be drawn; the message is meant for the user as-is."""
+
+
+def run_binary(argv: Sequence[str], tz: Optional[str] = None) -> bytes:
+    """Run ``argv`` and return raw stdout (rrdtool writes the PNG there).
+
+    ``tz`` sets the child's ``TZ`` — rrdtool labels the time axis in local time."""
+    if shutil.which(argv[0]) is None:
+        raise FileNotFoundError(argv[0])
+    env = {**os.environ, "TZ": tz} if tz else None
+    proc = subprocess.run(
+        list(argv), capture_output=True, timeout=CHART_TIMEOUT_S, check=True, env=env,
+    )
+    return proc.stdout
+
+
+def chart_argv(hours: int, rrd_dir: Path = RRD_DIR) -> List[str]:
+    """``rrdtool graph`` arguments for the last ``hours`` hours, PNG to stdout.
+
+    Colons inside DEF paths and legend text are escaped — rrdtool splits on them."""
+    def esc(s: str) -> str:
+        return str(s).replace("\\", "\\\\").replace(":", "\\:")
+
+    temp = esc(Path(rrd_dir) / TEMP_RRD)
+    load = esc(Path(rrd_dir) / LOAD_RRD)
+    return [
+        "rrdtool", "graph", "-",
+        "--imgformat", "PNG",
+        "--start", f"-{hours}h", "--end", "now",
+        "--width", "800", "--height", "300",
+        "--title", f"Raspberry Pi — останні {hours} год",
+        "--vertical-label", "°C",
+        "--right-axis", f"{1 / LOAD_SCALE:g}:0", "--right-axis-label", "load",
+        "--slope-mode",
+        # Not --rigid: a hotter Pi still extends the axis, but it never stops below the
+        # throttle line, so "how far from throttling" is always on the picture.
+        "--upper-limit", str(THROTTLE_LINE_C + 5),
+        f"DEF:t={temp}:value:AVERAGE",
+        f"DEF:tpeak={temp}:value:MAX",
+        f"DEF:l={load}:shortterm:AVERAGE",
+        f"CDEF:lscaled=l,{LOAD_SCALE},*",
+        "VDEF:tlast=t,LAST",
+        "VDEF:tmin=t,MINIMUM",
+        "VDEF:tavg=t,AVERAGE",
+        "VDEF:tmax=tpeak,MAXIMUM",
+        "LINE2:t#D9480F:CPU °C",
+        "LINE1:lscaled#1C7ED6:load за 1 хв (права вісь)",
+        f"HRULE:{THROTTLE_LINE_C}#C92A2A:{THROTTLE_LINE_C} °C — поріг тротлінгу\\n",
+        "GPRINT:tlast:зараз %.1lf °C",
+        "GPRINT:tmin:мін %.1lf",
+        "GPRINT:tavg:сер %.1lf",
+        "GPRINT:tmax:макс %.1lf °C\\n",
+    ]
+
+
+def render_chart(
+    hours: int, rrd_dir: Path = RRD_DIR, run: BinaryRunner = run_binary,
+) -> bytes:
+    """PNG of CPU temperature (+ load) over the last ``hours`` hours.
+
+    Raises ``ChartError`` with a user-facing explanation for every expected failure:
+    rrdtool missing, collectd not (yet) writing, rrdtool itself failing."""
+    hours = max(1, min(int(hours), CHART_MAX_HOURS))
+    for rel in (TEMP_RRD, LOAD_RRD):
+        if not (Path(rrd_dir) / rel).is_file():
+            raise ChartError(
+                f"Немає історії: {Path(rrd_dir) / rel} не знайдено. collectd встановлено "
+                "й запущено? (deploy/collectd/collectd.conf, README)"
+            )
+    try:
+        png = run(chart_argv(hours, rrd_dir))
+    except FileNotFoundError as e:
+        raise ChartError("rrdtool не встановлено (sudo apt install rrdtool).") from e
+    except subprocess.CalledProcessError as e:
+        detail = (e.stderr or b"").decode(errors="replace").strip() or f"exit {e.returncode}"
+        raise ChartError(f"rrdtool graph не вдався: {detail}") from e
+    except subprocess.TimeoutExpired as e:
+        raise ChartError(f"rrdtool graph не відповів за {CHART_TIMEOUT_S} с.") from e
+    if not png.startswith(b"\x89PNG"):
+        raise ChartError("rrdtool повернув не PNG.")
+    return png

@@ -347,6 +347,9 @@ class Settings(BaseSettings):
     # Read at schedule time: a change applies to reports enabled (or restored) after a
     # restart. Values below 1 are treated as 1.
     PI_TEMP_INTERVAL_MIN: int = 30
+    # Where collectd's rrdtool plugin keeps this host's RRDs — what /temp_chart draws from.
+    # Matches deploy/collectd/collectd.conf (DataDir + Hostname "localhost").
+    PI_TEMP_RRD_DIR: str = "/var/lib/collectd/rrd/localhost"
 
     # --- Shoe mileage tracker (NF-15) ---
     # A pure-Python, zero-LLM tracker (app.gear): the morning tick refreshes the gear roster

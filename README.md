@@ -97,9 +97,10 @@ bot/                 Telegram front-end
                      weekly_digest_job, sleep_nudge_job
   main.py            product-bot entrypoint (python -m bot.main)
   admin_main.py      separate admin-bot entrypoint (/deploy, /test_*, /temp*)
-  pitemp.py          admin-bot /temp, /temp_on, /temp_off (Raspberry Pi temperature)
+  pitemp.py          admin-bot /temp, /temp_on, /temp_off, /temp_chart (Raspberry Pi temperature)
 alembic/             database migrations
-deploy/              systemd units (garmin-bot, garmin-web, garmin-admin-bot, backups)
+deploy/              systemd units (garmin-bot, garmin-web, garmin-admin-bot, backups),
+                     collectd config for /temp_chart
 tests/               pytest suite
 ```
 
@@ -182,6 +183,7 @@ radar tuning, fueling/sleep-nudge/gear-wear thresholds, and more):
 | `GEAR_WEAR_KM` | `700` | Mileage threshold for the "replace your shoes" DM (`0` disables) |
 | `DEPLOY_ENABLED` | `False` | Master on/off for the admin-only `/deploy` bot command |
 | `PI_TEMP_INTERVAL_MIN` | `30` | Minutes between the admin bot's periodic `/temp_on` reports (min 1) |
+| `PI_TEMP_RRD_DIR` | `/var/lib/collectd/rrd/localhost` | collectd's RRD directory that `/temp_chart` draws from |
 
 `llm_cache`/`bot_state` are DB tables now — there's no `CLAUDE_CACHE_FILE`/`STATE_FILE`
 env var; that state is shared automatically between the bot and web processes.
@@ -249,11 +251,41 @@ these; every other chat gets "⛔ Цей бот лише для власника
   (default 30). Persisted in `bot_state` (`pitemp:<chat_id>`) and restored when the
   admin bot starts; a second `/temp_on` doesn't add a second job.
 * `/temp_off` — stop it (says so if it wasn't on).
+* `/temp_chart [hours]` — PNG chart of CPU temperature (+ 1-min load on the right axis,
+  the 80 °C throttle line, now/min/avg/max) for the last 6 hours, or `hours` (1–168).
+  Drawn by `rrdtool` from **collectd**'s data — the bot stores no history itself.
 
 The interval is read when a report is scheduled, so after changing it in `.env`
-restart `garmin-admin-bot.service`. All three show up in the bot's `/` menu
+restart `garmin-admin-bot.service`. All four show up in the bot's `/` menu
 (`setMyCommands`). `vcgencmd` needs the service user in the `video` group on
 Raspberry Pi OS; without it the temperature still comes from sysfs.
+
+#### Temperature history (collectd + rrdtool), one-time setup on the Pi
+
+The Pi keeps no temperature history of its own. `collectd` samples it (and the load
+average) every 30 s into two fixed-size RRD files; `/temp_chart` asks `rrdtool` to draw
+them. `deploy/collectd/collectd.conf` is the whole config — only the `thermal`, `load`
+and `rrdtool` plugins, with a write cache so the SD card sees a flush every ~2 min
+instead of one write per sample.
+
+```bash
+sudo apt install --no-install-recommends collectd-core rrdtool
+```
+
+```bash
+sudo install -m 644 deploy/collectd/collectd.conf /etc/collectd/collectd.conf
+```
+
+```bash
+sudo systemctl enable --now collectd
+```
+
+`--no-install-recommends` matters: the plain `collectd` package pulls in a long list
+of plugin libraries and its own config that runs a dozen more plugins. The data lands in
+`/var/lib/collectd/rrd/localhost/` (`PI_TEMP_RRD_DIR`), world-readable, so the bot's
+user needs no extra group. The chart fills in as history accumulates; until collectd
+has written anything, `/temp_chart` says what's missing instead of failing. The newest
+~2 min may not be on the chart yet (the write cache).
 
 ### Admin CLI
 

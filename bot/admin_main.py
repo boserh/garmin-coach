@@ -6,7 +6,8 @@ Run with::
 
 Carries only the hidden system/admin commands — ``/deploy`` (OPS-03: git pull +
 service restart), the ``/test_*`` debug commands and the Raspberry Pi ``/temp``,
-``/temp_on``, ``/temp_off`` readout (``bot.pitemp``) — under a separate bot identity.
+``/temp_on``, ``/temp_off``, ``/temp_chart`` readout (``bot.pitemp``) — under a separate
+bot identity.
 This keeps deploy + debug traffic off the main coaching bot (``bot.main``) and lets
 deploy restart the whole stack without the main product bot being the thing triggering
 it. Shares the exact same handlers (``bot.handlers``), codebase and DB — different
@@ -96,6 +97,7 @@ def register_admin_handlers(app: Application) -> None:
     app.add_handler(CommandHandler("temp", pitemp.temp))
     app.add_handler(CommandHandler("temp_on", pitemp.temp_on))
     app.add_handler(CommandHandler("temp_off", pitemp.temp_off))
+    app.add_handler(CommandHandler("temp_chart", pitemp.temp_chart))
     app.add_error_handler(handlers.on_error)
 
 
@@ -113,6 +115,7 @@ async def _post_init(application: Application) -> None:
         BotCommand("temp", "Температура Pi, тротлінг, навантаження"),
         BotCommand("temp_on", "Автозвіт температури кожні N хв"),
         BotCommand("temp_off", "Вимкнути автозвіт температури"),
+        BotCommand("temp_chart", "Графік температури (опц. години, за замовч. 6)"),
     ])
     # /temp_on state lives in bot_state — bring enabled periodic reports back.
     await pitemp.restore_temp_jobs(application.job_queue)

@@ -1,5 +1,6 @@
-"""Admin-bot ``/temp``, ``/temp_on``, ``/temp_off``: Raspberry Pi temperature readout +
-optional periodic reports to the chat that asked.
+"""Admin-bot ``/temp``, ``/temp_on``, ``/temp_off``, ``/temp_chart``: Raspberry Pi
+temperature readout, optional periodic reports to the chat that asked, and a history
+chart drawn by rrdtool from collectd's RRDs (``deploy/collectd/collectd.conf``).
 
 Wired by ``bot.admin_main`` only, so access control is that bot's owner gate
 (``_owner_only``, group -1) — nothing here re-implements authorization.
@@ -15,7 +16,9 @@ swallows and logs any failure, so one failed send never unschedules the job.
 """
 import asyncio
 import datetime as dt
+import functools
 import logging
+from pathlib import Path
 from typing import List
 
 from sqlalchemy import select
@@ -162,3 +165,39 @@ async def restore_temp_jobs(job_queue: JobQueue) -> int:
         logger.info("PITEMP restored %d periodic report(s), every %d min",
                     restored, interval_minutes())
     return restored
+
+
+CHART_DEFAULT_HOURS = 6
+_CHART_USAGE = (
+    f"Використання: /temp_chart [години 1–{pitemp.CHART_MAX_HOURS}], "
+    f"за замовчуванням {CHART_DEFAULT_HOURS}."
+)
+
+
+async def temp_chart(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """PNG of the last N hours (default 6). The history is collectd's, not ours."""
+    msg = update.effective_message
+    args = getattr(ctx, "args", None) or []
+    logger.info("CMD /temp_chart chat=%s args=%s", update.effective_chat.id, args)
+    hours = CHART_DEFAULT_HOURS
+    if args:
+        try:
+            hours = int(args[0])
+        except ValueError:
+            await msg.reply_text(_CHART_USAGE)
+            return
+        if not 1 <= hours <= pitemp.CHART_MAX_HOURS:
+            await msg.reply_text(_CHART_USAGE)
+            return
+    run = functools.partial(pitemp.run_binary, tz=str(TZ))
+    try:
+        png = await asyncio.to_thread(
+            pitemp.render_chart, hours, Path(settings.PI_TEMP_RRD_DIR), run)
+    except pitemp.ChartError as e:
+        await msg.reply_text(f"📉 {e}")
+        return
+    except Exception as e:
+        logger.exception("PITEMP /temp_chart failed")
+        await msg.reply_text(f"❌ Не вдалося побудувати графік: {e}")
+        return
+    await msg.reply_photo(photo=png, caption=f"🌡 Температура Pi за останні {hours} год")

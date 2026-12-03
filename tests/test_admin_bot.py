@@ -40,7 +40,7 @@ def test_admin_bot_wires_only_system_commands():
 
     assert app.command_names() == {
         "deploy", "test_on", "test_off", "test_morning", "test_digest",
-        "temp", "temp_on", "temp_off",
+        "temp", "temp_on", "temp_off", "temp_chart",
     }
     # owner gate registered ahead of everything (group -1) as a TypeHandler
     assert any(g == -1 and isinstance(h, TypeHandler) for g, h in app.handlers)

@@ -296,3 +296,156 @@ async def test_job_survives_send_failure(monkeypatch):
                           bot=SimpleNamespace(send_message=send_message))
     await bot_pitemp.temp_job(ctx)  # must not raise
     assert sent == [(111, "report")]
+
+
+# --- /temp_chart: rrdtool over collectd's RRDs ----------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\nfake"
+
+
+@pytest.fixture
+def rrd_dir(tmp_path):
+    d = tmp_path / "localhost"
+    (d / "thermal-thermal_zone0").mkdir(parents=True)
+    (d / "load").mkdir()
+    (d / pitemp.TEMP_RRD).write_bytes(b"")
+    (d / pitemp.LOAD_RRD).write_bytes(b"")
+    return d
+
+
+def test_chart_argv_reads_collectd_layout():
+    argv = pitemp.chart_argv(6, pitemp.RRD_DIR)
+    assert argv[:3] == ["rrdtool", "graph", "-"]
+    assert argv[argv.index("--start") + 1] == "-6h"
+    defs = [a for a in argv if a.startswith("DEF:")]
+    assert ("DEF:t=/var/lib/collectd/rrd/localhost/thermal-thermal_zone0/"
+            "temperature.rrd:value:AVERAGE") in defs
+    assert ("DEF:l=/var/lib/collectd/rrd/localhost/load/load.rrd:shortterm:AVERAGE"
+            in defs)
+
+
+def test_chart_argv_escapes_colons_in_paths():
+    argv = pitemp.chart_argv(6, "/odd:dir")
+    assert any(a.startswith("DEF:t=/odd\\:dir/") for a in argv)
+
+
+def test_render_chart_returns_png_and_clamps_hours(rrd_dir):
+    seen = []
+
+    def run(argv):
+        seen.append(argv)
+        return PNG
+
+    assert pitemp.render_chart(6, rrd_dir, run) == PNG
+    pitemp.render_chart(10_000, rrd_dir, run)
+    assert seen[-1][seen[-1].index("--start") + 1] == f"-{pitemp.CHART_MAX_HOURS}h"
+
+
+def test_render_chart_without_collectd_data(tmp_path):
+    with pytest.raises(pitemp.ChartError, match="collectd"):
+        pitemp.render_chart(6, tmp_path, lambda argv: PNG)
+
+
+def test_render_chart_without_rrdtool(rrd_dir):
+    def run(argv):
+        raise FileNotFoundError("rrdtool")
+
+    with pytest.raises(pitemp.ChartError, match="rrdtool не встановлено"):
+        pitemp.render_chart(6, rrd_dir, run)
+
+
+def test_render_chart_rrdtool_error_carries_stderr(rrd_dir):
+    def run(argv):
+        raise subprocess.CalledProcessError(1, argv, stderr=b"ERROR: opening x.rrd")
+
+    with pytest.raises(pitemp.ChartError, match="opening x.rrd"):
+        pitemp.render_chart(6, rrd_dir, run)
+
+
+def test_render_chart_rejects_non_png(rrd_dir):
+    with pytest.raises(pitemp.ChartError):
+        pitemp.render_chart(6, rrd_dir, lambda argv: b"not a png")
+
+
+def test_render_chart_with_real_rrdtool(tmp_path):
+    """End to end through the real binary, RRDs shaped like collectd writes them."""
+    import shutil
+    import time
+
+    if shutil.which("rrdtool") is None:
+        pytest.skip("rrdtool not installed")
+    d = tmp_path / "localhost"
+    (d / "thermal-thermal_zone0").mkdir(parents=True)
+    (d / "load").mkdir()
+    now = int(time.time())
+    start = now - 3 * 3600
+    temp, load = str(d / pitemp.TEMP_RRD), str(d / pitemp.LOAD_RRD)
+    rra = ["RRA:AVERAGE:0.1:1:1200", "RRA:MAX:0.1:1:1200"]
+    subprocess.run(["rrdtool", "create", temp, "--start", str(start - 30), "--step", "30",
+                    "DS:value:GAUGE:60:U:U", *rra], check=True)
+    subprocess.run(["rrdtool", "create", load, "--start", str(start - 30), "--step", "30",
+                    "DS:shortterm:GAUGE:60:0:5000", "DS:midterm:GAUGE:60:0:5000",
+                    "DS:longterm:GAUGE:60:0:5000", *rra], check=True)
+    ts = range(start, now, 30)
+    subprocess.run(["rrdtool", "update", temp, *(f"{t}:48.5" for t in ts)], check=True)
+    subprocess.run(["rrdtool", "update", load, *(f"{t}:0.3:0.2:0.1" for t in ts)],
+                   check=True)
+
+    png = pitemp.render_chart(2, d)
+    assert png.startswith(b"\x89PNG")
+
+
+class _PhotoMsg(_Msg):
+    def __init__(self):
+        super().__init__()
+        self.photos = []
+
+    async def reply_photo(self, photo, caption=None):
+        self.photos.append((photo, caption))
+
+
+def _chart_update():
+    return SimpleNamespace(effective_chat=SimpleNamespace(id=111),
+                           effective_message=_PhotoMsg())
+
+
+async def test_temp_chart_defaults_to_six_hours(monkeypatch):
+    calls = []
+
+    def fake_render(hours, rrd_dir, run):
+        calls.append((hours, rrd_dir))
+        return PNG
+
+    monkeypatch.setattr(pitemp, "render_chart", fake_render)
+    monkeypatch.setattr(settings, "PI_TEMP_RRD_DIR", "/rrd/localhost")
+    upd = _chart_update()
+    await bot_pitemp.temp_chart(upd, SimpleNamespace(args=[]))
+    assert calls == [(6, pitemp.Path("/rrd/localhost"))]
+    assert upd.effective_message.photos == [(PNG, "🌡 Температура Pi за останні 6 год")]
+
+
+async def test_temp_chart_takes_hours_argument(monkeypatch):
+    seen = []
+    monkeypatch.setattr(pitemp, "render_chart",
+                        lambda hours, rrd_dir, run: seen.append(hours) or PNG)
+    await bot_pitemp.temp_chart(_chart_update(), SimpleNamespace(args=["12"]))
+    assert seen == [12]
+
+
+@pytest.mark.parametrize("arg", ["abc", "0", "1000"])
+async def test_temp_chart_rejects_bad_hours(monkeypatch, arg):
+    monkeypatch.setattr(pitemp, "render_chart", lambda *a: pytest.fail("rendered"))
+    upd = _chart_update()
+    await bot_pitemp.temp_chart(upd, SimpleNamespace(args=[arg]))
+    assert "Використання" in upd.effective_message.replies[-1]
+    assert upd.effective_message.photos == []
+
+
+async def test_temp_chart_explains_missing_history(monkeypatch):
+    def boom(*a):
+        raise pitemp.ChartError("Немає історії: collectd")
+
+    monkeypatch.setattr(pitemp, "render_chart", boom)
+    upd = _chart_update()
+    await bot_pitemp.temp_chart(upd, SimpleNamespace(args=[]))
+    assert upd.effective_message.replies == ["📉 Немає історії: collectd"]
