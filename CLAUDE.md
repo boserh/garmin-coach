@@ -225,6 +225,7 @@ Optional, with defaults:
 | `WEATHER_AWAY_MAX_AGE_DAYS` | `2` | how stale that evidence may be before the profile location wins again. |
 | `DEPLOY_ENABLED` | `False` | master on/off for the admin-only `/deploy` bot command. |
 | `PI_TEMP_INTERVAL_MIN` | `30` | minutes between the admin bot's `/temp_on` Raspberry Pi temperature reports (`bot.pitemp`; min 1, read at schedule time). |
+| `PI_TEMP_RRD_DIR` | `/var/lib/collectd/rrd/localhost` | collectd's RRDs that the admin bot's `/temp_chart` draws with `rrdtool graph` (setup: `deploy/collectd/collectd.conf`, README). |
 | `SLEEP_NUDGE` | `True` | master on/off for the evening sleep-debt nudge. |
 | `SLEEP_NUDGE_HOUR` | `21` | hour (Europe/Warsaw) the evening check runs. |
 | `GEAR_WEAR_KM` | `700` | mileage threshold for the "replace your shoes" DM (once per pair); `0` disables. |
@@ -318,7 +319,8 @@ app/
   mcp_logs.py                ADMIN-only ops-log tools served BY mcp_server (no own process):
                              app log (+ rotations), journalctl/systemctl for whitelisted
                              garmin-* units, secrets redacted, refused per call to non-admins
-  pitemp.py                 Pi CPU temp (sysfs → vcgencmd fallback) + get_throttled decode + loadavg; injectable sources
+  pitemp.py                 Pi CPU temp (sysfs → vcgencmd fallback) + get_throttled decode + loadavg; injectable sources;
+                            render_chart: `rrdtool graph` over collectd's RRDs → PNG
   deploy.py                 OPS-03: git pull + systemd restart subprocess wrappers, bot-triggered
   race.py                    EP-05: race-pack target/distance mapping + narration-context builder
   gear.py                     NF-15: shoe-mileage parsing (defensive) + wear-threshold/rewarn logic
@@ -397,7 +399,8 @@ app/
 bot/
   main.py           product bot: register_handlers() + jobs, run_polling (garmin-bot.service)
   admin_main.py       system/admin bot: hidden /deploy + /test_* + /temp*, owner-only gate (garmin-admin-bot.service)
-  pitemp.py             admin-bot /temp, /temp_on, /temp_off — per-chat periodic report in bot_state, restored in post_init
+  pitemp.py             admin-bot /temp, /temp_on, /temp_off — per-chat periodic report in bot_state, restored in post_init;
+                        /temp_chart — PNG from collectd's RRDs (history is collectd's, not ours)
   handlers.py           /start (account linking — the one handler that runs for an unresolved chat), /report, /ask, /deep, /activities, /activity, /records, /costs, /gear, /compare, /wrapped, /insights, /risk, /whatif (NF-29), /health, /goal, /race, /plan (+edit), /sick, /pain (NF-30), /away (NF-34), /checkups, /log (NF-28), /mood (NF-35), /forget (EP-18),
                       /deploy (admin), /test_*
   jobs.py                 morning_job (per-user tz window, once-a-day guard) + weather_plan_job/plan_adapt_job/weekly_digest_job/sleep_nudge_job/plan_sync_job/daytime_checkin_job (NF-35)
@@ -852,5 +855,8 @@ uses ~30% more tokens for the same text than Sonnet 4.6.
   `trainingstatus/aggregated` DTO shapes were written desk-only from the `garminconnect`
   library's endpoints — check one real day lands `weight_kg` / `heat_acclimation_pct` in
   `extra`, then run `app.cli backfill-weight`.
+- `/temp_chart` on the Pi: install collectd + rrdtool and `deploy/collectd/collectd.conf`
+  (README, "Temperature history"); the chart was checked desk-only against a real collectd
+  run with a faked thermal zone.
 - NF-32 on the Pi: `apt install libcairo2` + `pip install -e ".[charts]"`, else the bot keeps
   sending text only (by design, but then the feature is silently off).
