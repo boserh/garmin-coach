@@ -25,6 +25,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence
+from zoneinfo import ZoneInfo
 
 SYSFS_TEMP = Path("/sys/class/thermal/thermal_zone0/temp")
 LOADAVG = Path("/proc/loadavg")
@@ -259,13 +260,55 @@ def chart_argv(hours: int, rrd_dir: Path = RRD_DIR) -> List[str]:
     ]
 
 
+def _rrdtool(run: BinaryRunner, argv: Sequence[str]) -> bytes:
+    """Run an rrdtool command, turning every expected failure into a ``ChartError``."""
+    try:
+        return run(argv)
+    except FileNotFoundError as e:
+        raise ChartError("rrdtool не встановлено (sudo apt install rrdtool).") from e
+    except subprocess.CalledProcessError as e:
+        detail = (e.stderr or b"").decode(errors="replace").strip() or f"exit {e.returncode}"
+        raise ChartError(f"rrdtool {argv[1]} не вдався: {detail}") from e
+    except subprocess.TimeoutExpired as e:
+        raise ChartError(f"rrdtool {argv[1]} не відповів за {CHART_TIMEOUT_S} с.") from e
+
+
+def parse_lastupdate(out: str) -> Optional[int]:
+    """``rrdtool lastupdate`` → the timestamp of the last REAL sample, or ``None``.
+
+    The output is a DS-name header, a blank line, then ``<ts>: <v1> <v2> …``. A file
+    collectd created but never wrote to (its write cache holds the first ~2 min in
+    memory) reports its creation time with every value ``U`` — that is "no sample yet",
+    not a sample."""
+    for line in reversed(out.strip().splitlines()):
+        ts, sep, values = line.partition(":")
+        if sep and ts.strip().isdigit():
+            vals = values.split()
+            if not vals or all(v == "U" for v in vals):
+                return None
+            return int(ts)
+    raise ValueError(f"unexpected rrdtool lastupdate output: {out!r}")
+
+
+def _fmt_ts(ts: int, tz: Optional[str]) -> str:
+    when = dt.datetime.fromtimestamp(ts, ZoneInfo(tz)) if tz else dt.datetime.fromtimestamp(ts)
+    return when.strftime("%Y-%m-%d %H:%M")
+
+
 def render_chart(
-    hours: int, rrd_dir: Path = RRD_DIR, run: BinaryRunner = run_binary,
+    hours: int,
+    rrd_dir: Path = RRD_DIR,
+    run: BinaryRunner = run_binary,
+    *,
+    tz: Optional[str] = None,
+    now: Optional[float] = None,
 ) -> bytes:
     """PNG of CPU temperature (+ load) over the last ``hours`` hours.
 
     Raises ``ChartError`` with a user-facing explanation for every expected failure:
-    rrdtool missing, collectd not (yet) writing, rrdtool itself failing."""
+    rrdtool missing, collectd not installed / not written anything yet / not writing for
+    the whole window (an all-``nan`` chart explains nothing), rrdtool itself failing.
+    ``tz`` only formats the "last wrote at" time in those messages."""
     hours = max(1, min(int(hours), CHART_MAX_HOURS))
     for rel in (TEMP_RRD, LOAD_RRD):
         if not (Path(rrd_dir) / rel).is_file():
@@ -273,15 +316,26 @@ def render_chart(
                 f"Немає історії: {Path(rrd_dir) / rel} не знайдено. collectd встановлено "
                 "й запущено? (deploy/collectd/collectd.conf, README)"
             )
+
+    out = _rrdtool(run, ["rrdtool", "lastupdate", str(Path(rrd_dir) / TEMP_RRD)])
     try:
-        png = run(chart_argv(hours, rrd_dir))
-    except FileNotFoundError as e:
-        raise ChartError("rrdtool не встановлено (sudo apt install rrdtool).") from e
-    except subprocess.CalledProcessError as e:
-        detail = (e.stderr or b"").decode(errors="replace").strip() or f"exit {e.returncode}"
-        raise ChartError(f"rrdtool graph не вдався: {detail}") from e
-    except subprocess.TimeoutExpired as e:
-        raise ChartError(f"rrdtool graph не відповів за {CHART_TIMEOUT_S} с.") from e
+        last = parse_lastupdate(out.decode(errors="replace"))
+    except ValueError as e:
+        raise ChartError(str(e)) from e
+    if last is None:
+        raise ChartError(
+            "collectd уже створив файли, але ще не записав жодного значення: він скидає "
+            "дані на диск пачками раз на ~2 хв (кеш запису, щоб берегти SD-карту). "
+            "Спробуй за кілька хвилин. Якщо й далі порожньо — systemctl status collectd."
+        )
+    now = dt.datetime.now().timestamp() if now is None else now
+    if last < now - hours * 3600:
+        raise ChartError(
+            f"За останні {hours} год даних немає: collectd востаннє записав "
+            f"{_fmt_ts(last, tz)}. Він працює? systemctl status collectd"
+        )
+
+    png = _rrdtool(run, chart_argv(hours, rrd_dir))
     if not png.startswith(b"\x89PNG"):
         raise ChartError("rrdtool повернув не PNG.")
     return png

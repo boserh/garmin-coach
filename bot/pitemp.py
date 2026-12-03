@@ -192,7 +192,7 @@ async def temp_chart(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     run = functools.partial(pitemp.run_binary, tz=str(TZ))
     try:
         png = await asyncio.to_thread(
-            pitemp.render_chart, hours, Path(settings.PI_TEMP_RRD_DIR), run)
+            pitemp.render_chart, hours, Path(settings.PI_TEMP_RRD_DIR), run, tz=str(TZ))
     except pitemp.ChartError as e:
         await msg.reply_text(f"📉 {e}")
         return
