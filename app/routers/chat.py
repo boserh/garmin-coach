@@ -33,7 +33,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import away as away_mod
-from app import livejobs, planschedule
+from app import livejobs, planlog, planschedule
 from app.analysis.client import AnalystError
 from app.analysis.plans import run_plan_edit, schedule_proposal
 from app.analysis.reports import run_ask
@@ -194,7 +194,10 @@ async def _process_message(session, user: User, text: str, refine: bool,
     answers an unrelated «як мій сон?» while a proposal waits."""
     pending = await repository.get_pending_plan_edit(session, user.id) if refine else None
     if pending or _looks_like_plan_edit(text):
+        logger.info(f"CHAT route user={user.id} → plan_edit "
+                    f"({'follow-up' if pending else 'edit verb'}): \"{planlog.clip(text)}\"")
         return await _plan_edit_turn(session, user, text, pending, on_event)
+    logger.info(f"CHAT route user={user.id} → ask: \"{planlog.clip(text)}\"")
 
     # A question for the coach. The verb heuristic above only catches a few imperative
     # words, so the coach can hand a change request on itself (propose_plan_change): it
@@ -206,6 +209,7 @@ async def _process_message(session, user: User, text: str, refine: bool,
                           **({"on_event": on_event} if on_event else {}))
     if not handed:
         return {"reply": reply}
+    logger.info(f"CHAT ask user={user.id} handed a plan change: \"{planlog.clip(handed[-1])}\"")
     try:
         edit = await _plan_edit_turn(session, user, handed[-1], None, on_event)
     except AnalystError as e:
@@ -362,6 +366,11 @@ async def chat_confirm(
         # would otherwise be consumed and silently do nothing.
         return RedirectResponse(f"/chat?err={quote(REBUILD_BUSY_MSG)}", status_code=303)
     pending = await repository.pop_pending_plan_edit(session, user.id)
+    logger.info(
+        f"CHAT confirm user={user.id} action={action} "
+        + (f"ops={len(pending.get('ops') or [])} alt={len(pending.get('alt') or [])} "
+           f"schedule={'yes' if pending.get('schedule') else 'no'} "
+           f"away={pending.get('away') or '-'}" if pending else "no pending proposal"))
     if action != "cancel" and pending:
         # NF-34: a trip declared inside the edit is written on the same confirmation as the
         # plan changes — through the same helper the bot's confirm uses, so the two paths

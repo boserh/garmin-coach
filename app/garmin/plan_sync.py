@@ -337,8 +337,19 @@ async def resync_workouts(session, user_id: int, workouts, *,
                if w.garmin_workout_id is not None
                or (w.status == "planned" and today <= w.date <= end and _pushable(w))]
     if not touches:
+        why = {"past": 0, f"after {end}": 0, "not planned": 0, "not pushable": 0}
+        for w in workouts:
+            if w.status != "planned":
+                why["not planned"] += 1
+            elif w.date < today:
+                why["past"] += 1
+            elif w.date > end:
+                why[f"after {end}"] += 1
+            else:
+                why["not pushable"] += 1
+        detail = ", ".join(f"{k}: {v}" for k, v in why.items() if v)
         logger.info(f"GARMIN edit-sync user={user_id}: nothing on the calendar to change "
-                    f"(touched {len(workouts)})")
+                    f"(touched {len(workouts)} — {detail or 'none'})")
         return {"pushed": 0, "removed": 0, "errors": []}
     await run_in_threadpool(get_provider().login)
     active = await repository.get_active_plan(session, user_id)
