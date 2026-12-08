@@ -8,7 +8,7 @@ from typing import List, Optional
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import longrun, plankind, plansteps
+from app import longrun, plankind, planlog, plansteps
 from app.db.models import (
     ActivityRecord,
     PlannedWorkout,
@@ -952,6 +952,18 @@ async def workout_on_date(session: AsyncSession, plan_id: int, date: str):
     return rows[0] if rows else None
 
 
+async def planned_on_date(session: AsyncSession, plan_id: int, date: str) -> list:
+    """Every still-planned session of the plan on ``date`` (any type)."""
+    return list((
+        await session.execute(
+            select(PlannedWorkout)
+            .where(PlannedWorkout.plan_id == plan_id, PlannedWorkout.date == date,
+                   PlannedWorkout.status == "planned")
+            .order_by(PlannedWorkout.id)
+        )
+    ).scalars().all())
+
+
 def _sanitize_strength(sp) -> Optional[dict]:
     """Validate a ``StrengthSession``(-like) into the stored ``strength_plan`` dict: keep
     only exercises whose ``category`` is a real Garmin code (so a hallucinated code never
@@ -1009,8 +1021,16 @@ async def apply_plan_ops(
     targets = {d: await workout_on_date(session, plan.id, d)
                for d in {op.date for op in ops if op.action != "add" and op.date}}
     affected: List[PlannedWorkout] = []
+    logger.info(f"PLAN apply plan={plan.id} user={plan.user_id}: {len(ops)} op(s)")
     for op in ops:
         if op.action == "add":
+            dupes = [w for w in await planned_on_date(session, plan.id, op.date)
+                     if w.type == (op.type or "easy")]
+            if dupes:
+                # Not refused (two sessions of one type on a day can be intended), but it
+                # is how a chat edit "re-added" a strength day that was already there.
+                logger.warning(f"PLAN apply add {op.date}: {op.type or 'easy'} already "
+                               f"planned that day (ids {[w.id for w in dupes]}) — duplicate?")
             dist_km, steps = _consistent(
                 op.dist_km, _dump_steps(getattr(op, "steps", None)),
                 steps_given=True, where=f"add {op.date}", description=op.description,
@@ -1027,10 +1047,15 @@ async def apply_plan_ops(
             _reconcile_kind(w, f"add {op.date}")
             session.add(w)
             affected.append(w)
+            logger.info(f"PLAN apply plan={plan.id}: {planlog.describe_op(op)}")
             continue
         w = targets.get(op.date) or await workout_on_date(session, plan.id, op.date)
         if w is None:
+            logger.warning(f"PLAN apply plan={plan.id}: no planned session on {op.date} — "
+                           f"op ignored: {planlog.describe_op(op)}")
             continue
+        logger.info(f"PLAN apply plan={plan.id} id={w.id} ({w.type} {w.date} "
+                    f"{w.status}): {planlog.describe_op(op)}")
         if op.action == "skip":
             w.status = "skipped"
             affected.append(w)

@@ -12,7 +12,7 @@ import json
 import logging
 from typing import List, Optional, Tuple
 
-from app import daterel, plankind, planschedule
+from app import daterel, plankind, planlog, planschedule
 from app.analysis.cache import _build_multisport, build_fitness_context
 from app.analysis.client import (
     MODEL_PLAN,
@@ -243,6 +243,10 @@ async def _add_plan_strength(
             start=start, end=end, week_offset=week_offset)
         logger.info(f"PLAN strength plan={plan.id}: +{n} sessions "
                     f"({len(amap)} saved, {len(custom_plans)} custom)")
+        placed = [f"{slug}={t['name']}(tpl={t['id']})" for slug, t in amap.items()]
+        placed += [f"{slug}=custom" for slug in custom_plans]
+        logger.info(f"PLAN strength plan={plan.id} days: {' '.join(placed) or '-'} "
+                    f"window={start or plan.start_date}..{end or plan.target_date}")
         return n
     except Exception:
         logger.exception(f"PLAN strength add failed plan={plan.id}")
@@ -437,7 +441,15 @@ async def run_plan_generation(
         # training weeks is wrong the day it is generated.
         "away": await away_db.build_context(session, user_id),
     }
-    logger.info(f"PLAN generating user={user_id} goal={goal} ({len(recent_runs)} recent runs)")
+    strength_intake = (intake or {}).get("strength") or {}
+    strength_days = (sorted({**(strength_intake.get("assignments") or {}),
+                             **(strength_intake.get("custom") or {})})
+                     if strength_intake.get("enabled") else "off")
+    logger.info(f"PLAN generating user={user_id} goal={goal} model={gen_model} "
+                f"start={start_date} target={ctx_target} days/week={days_per_week} "
+                f"run_days={run_days} long={long_run_day} intensity={intensity} "
+                f"strength={strength_days} "
+                f"away={len(context['away'] or [])} ({len(recent_runs)} recent runs)")
     if progress:
         progress("status", {"text": "складаю план…"})
     try:
@@ -451,6 +463,7 @@ async def run_plan_generation(
         )
         raise
     logger.info(f"PLAN parsed user={user_id}: {len(plan_out.workouts)} workouts")
+    logger.info(f"PLAN shape user={user_id}: {planlog.weekday_shape(plan_out.workouts)}")
     plan = await repository.create_plan(
         session, user_id, goal=goal, goal_label=goal_label, target_date=target_date,
         start_date=start_date, days_per_week=days_per_week, intensity=intensity,
@@ -1023,7 +1036,28 @@ async def run_plan_edit(
         # a question-only turn has no proposal of its own — log the answer as the reply
         report_text=(edit.summary if edit.operations else (edit.answer or edit.summary)),
     )
+    _log_plan_edit(user_id, plan.id, instruction, pending, edit)
     return plan, edit
+
+
+def _log_plan_edit(user_id: int, plan_id: int, instruction: str, pending, edit) -> None:
+    """What the editor PROPOSED (nothing is applied until the confirm) — the request, the
+    op count per set, and one line per op. report_logs keeps only the summary text."""
+    ops = edit.operations or []
+    alt = edit.alt_operations or []
+    logger.info(
+        f"PLAN_EDIT proposed user={user_id} plan={plan_id} "
+        f"{'follow-up' if pending else 'new'}: \"{planlog.clip(instruction)}\" → "
+        f"ops={len(ops)} alt={len(alt)} risky={bool(edit.risky)} "
+        f"schedule={'yes' if edit.schedule else 'no'} "
+        f"away={'yes' if edit.away else 'no'} "
+        f"answer_only={'yes' if not ops and edit.answer else 'no'}")
+    for op in ops:
+        logger.info(f"PLAN_EDIT op user={user_id}: {planlog.describe_op(op)}")
+    for op in alt:
+        logger.info(f"PLAN_EDIT alt user={user_id}: {planlog.describe_op(op)}")
+    if edit.summary:
+        logger.info(f"PLAN_EDIT summary user={user_id}: {planlog.clip(edit.summary, 400)}")
 
 
 # ---------- ADAPTIVE PLAN (EP-02) ----------

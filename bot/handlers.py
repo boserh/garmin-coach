@@ -1884,6 +1884,11 @@ async def plan_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text(_NOT_REGISTERED)
             return
         pending = await repository.pop_pending_plan_edit(session, user.id)
+        logger.info(
+            f"BOT plan confirm user={user.id} action={q.data} "
+            + (f"ops={len(pending.get('ops') or [])} alt={len(pending.get('alt') or [])} "
+               f"schedule={'yes' if pending.get('schedule') else 'no'} "
+               f"away={pending.get('away') or '-'}" if pending else "no pending proposal"))
         if q.data == "plan_cancel":
             await q.edit_message_text("Скасовано. План без змін.")
             return
