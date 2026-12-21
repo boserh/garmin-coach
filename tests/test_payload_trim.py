@@ -146,4 +146,4 @@ def test_the_prompt_forbids_the_failure_that_started_this():
     src = PROMPTS.read_text(encoding="utf-8")
     assert "ПРІОРИТЕТ:" in src and "auto_activities" in src
     assert "ТИП БЕРИ ДОСЛІВНО" in src
-    assert "УВАГА ЗІ ЗМІСТОМ" in src
+    assert "Це історія, а не джерело фактів. Активності, їхні типи й тривалості бери тільки з" in src
