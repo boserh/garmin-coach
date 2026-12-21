@@ -59,7 +59,7 @@ class Settings(BaseSettings):
 
     # --- LLM budget circuit breaker (OPS-11) ---
     # Spend was measured (ReportLog.cost_usd, /costs) but never *capped*: a looping
-    # adaptation, a retry storm, or plan generation on Opus with max_tokens=16000 fired
+    # adaptation, a retry storm, or plan generation on Opus with max_tokens=32000 fired
     # three times in a row had nothing but human discipline between it and the bill.
     # Enforced in app.analysis.budget from the single choke point every Claude call
     # goes through. Any of these set to 0 disables that particular ceiling (the tests
@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     # budget the human's own /report needs.
     LLM_BUDGET_SOFT_PCT: float = 0.9
     # Per-call ceiling on the *estimated* cost of one request (input estimate + the full
-    # max_tokens output priced in). The real guard against a single Opus-16k call in a
+    # max_tokens output priced in). The real guard against a single Opus-32k call in a
     # loop, which no monthly average catches in time.
     LLM_MAX_CALL_USD: float = 2.0
 

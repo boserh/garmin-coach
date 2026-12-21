@@ -861,7 +861,7 @@ spacing), so it is now a separate thing:
 - `analysis.plans.schedule_proposal` normalises it (`planschedule.normalize`: ≥2 run days,
   long run on a run day, strength days only on a plan that has strength) and is what the
   pending state stores — so the confirmation shows exactly what ✅ applies, plus the price
-  ceiling (`rebuild_cost_ceiling_usd`: full 16k Opus output + a typical context).
+  ceiling (`rebuild_cost_ceiling_usd`: full 32k Opus output + a typical context).
 - ✅ → `run_plan_rebuild`: the same plan row, history up to today untouched, the planned
   tail from tomorrow regenerated through `SYSTEM_PLAN` with `rebuild=true` and the past
   sessions WITH their statuses (start from what was done, not what was planned). Then the
@@ -995,7 +995,7 @@ program (distinct from Garmin-Calendar `planned_runs`, which we merely read).
   (`_coerce_plan`, one retry, else `AnalystError`). Each workout has a human
   `description` + structured `steps` (recursive warmup/run/recovery/cooldown/repeat,
   `pace_min_km [fast, slow]`) persisted on `PlannedWorkout.steps` and used for the
-  Garmin-Connect export. Runs on **Opus** (`MODEL_PLAN_GEN`, `max_tokens=16000`),
+  Garmin-Connect export. Runs on **Opus** (`MODEL_PLAN_GEN`, `max_tokens=32000`, thinking included),
   optionally **Fable** via a setup-form toggle (`PLAN_GEN_MODELS` — Fable is 2× Opus
   price, form shows both). `repository.create_plan` archives any prior active plan.
 - **Edits**: free-text `/plan <текст>` → `run_plan_edit` (`SYSTEM_PLAN_EDIT` →

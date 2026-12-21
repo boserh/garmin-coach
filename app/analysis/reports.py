@@ -48,6 +48,7 @@ from app.analysis.client import (
     MODEL_RACE_DEBRIEF,
     MODEL_SUPPLEMENTS,
     MODEL_WRAPPED,
+    NARRATIVE_MAX_TOKENS,
     PRICES,
     AnalystError,
     CallStats,
@@ -58,6 +59,7 @@ from app.analysis.client import (
     _run_claude,
     _send,
     _status_error,
+    thinking_kwargs,
 )
 from app.analysis.dump import dump_request
 from app.analysis.plans import _days_to_target, _recent_compliance
@@ -305,6 +307,7 @@ def analyze_with_stats(
     :func:`run_analysis` fronts it with the shared ``llm_cache`` get/put.
     """
     model = MODEL_DEEP if deep else MODEL_DAILY
+    max_tokens = NARRATIVE_MAX_TOKENS if deep else 2000
     kind = kind or ("deep" if deep else "report")
     today_iso = today or dt.date.today().isoformat()
     data = _labelled_data(_as_dict(payload, today=today_iso), today_iso)
@@ -357,21 +360,15 @@ def analyze_with_stats(
     if acclimation:
         user_content["acclimation"] = acclimation
     dump_request(kind=kind, model=model, system=SYSTEM,
-                 user_content=user_content, max_tokens=2000)
+                 user_content=user_content, max_tokens=max_tokens)
     try:
         from anthropic import APIConnectionError, APIStatusError
 
         msg = _get_client(api_key).messages.create(
             model=model,
-            max_tokens=2000,
+            max_tokens=max_tokens,
             system=SYSTEM,
-            # Sonnet 5 (MODEL_DAILY) runs adaptive thinking by default when `thinking`
-            # is omitted (Opus/MODEL_DEEP already runs without it by default either
-            # way) — with max_tokens=2000 that can consume the whole budget on
-            # thinking and leave nothing for the actual report text (empty response,
-            # stop_reason=max_tokens). This is narration over already-computed data,
-            # not a reasoning task, so disable thinking explicitly.
-            thinking={"type": "disabled"},
+            **thinking_kwargs(model),
             messages=[{"role": "user",
                        "content": json.dumps(user_content, ensure_ascii=False)}],
         )
@@ -1260,10 +1257,7 @@ def analyze_activity_with_stats(
 
         msg = _send(_get_client(api_key), dict(
             model=model, max_tokens=1500, system=SYSTEM_ACTIVITY,
-            # See analyze_with_stats above: Sonnet 5 (MODEL_ACTIVITY) defaults to
-            # adaptive thinking when omitted, which can eat the whole max_tokens
-            # budget and leave no room for the actual text.
-            thinking={"type": "disabled"},
+            **thinking_kwargs(model),
             messages=[{"role": "user",
                        "content": json.dumps(user_content, ensure_ascii=False)}],
         ), on_text)
@@ -1518,7 +1512,8 @@ def wrapped_with_stats(
 ) -> Tuple[str, CallStats]:
     """Narrate a season Wrapped recap (Opus — one aesthetic longread). Returns (text, stats);
     raises AnalystError on API failure. The dedup cache is checked in :func:`run_wrapped`."""
-    return _complete(MODEL_WRAPPED, SYSTEM_WRAPPED, context, "wrapped", api_key, max_tokens=1200)
+    return _complete(MODEL_WRAPPED, SYSTEM_WRAPPED, context, "wrapped", api_key,
+                     max_tokens=NARRATIVE_MAX_TOKENS)
 
 
 async def run_wrapped(
@@ -1551,7 +1546,8 @@ def race_plan_with_stats(
 ) -> Tuple[str, CallStats]:
     """Narrate a pre-race pacing/fueling/checklist synthesis (Opus). Returns (text, stats);
     raises AnalystError on API failure. The dedup cache is checked in :func:`run_race_plan`."""
-    return _complete(MODEL_RACE, SYSTEM_RACE, context, "race", api_key, max_tokens=1600)
+    return _complete(MODEL_RACE, SYSTEM_RACE, context, "race", api_key,
+                     max_tokens=NARRATIVE_MAX_TOKENS)
 
 
 async def run_race_plan(

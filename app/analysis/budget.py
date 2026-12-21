@@ -3,7 +3,7 @@
 Spend was already *measured* (``ReportLog.cost_usd``, ``/costs``, ``/me/report_logs``) and
 never *bounded*: between "expensive" and "catastrophic" stood nothing but human discipline
 — an adaptation loop that doesn't terminate, an ``/ask`` agent burning its maximum rounds,
-a job retry storm, or plan generation on Opus with ``max_tokens=16000`` fired three times
+a job retry storm, or plan generation on Opus with ``max_tokens=32000`` fired three times
 in a row. This module is the technical guard that was missing.
 
 Two independent ceilings, checked at the two places that can actually see what they need:
@@ -14,7 +14,7 @@ Two independent ceilings, checked at the two places that can actually see what t
 * **per-call ceiling** (``LLM_MAX_CALL_USD``) — :func:`check_call_estimate`, called from
   ``client._complete*``, the only place where model, system prompt, payload AND
   ``max_tokens`` are all known. Pure; no DB, no network. This is the one that actually
-  stops a single Opus-16k call, which no monthly average catches in time.
+  stops a single Opus-32k call, which no monthly average catches in time.
 
 **Priorities, not a blanket block.** Background work (morning report, weekly digest, plan
 adaptation, auto-analysis) is cut off first, at ``LLM_BUDGET_SOFT_PCT`` of the ceiling, so
@@ -95,7 +95,7 @@ def estimate_call_usd(model: str, system: str, user_text: str, max_tokens: int,
     """Upper-bound cost of one completion: estimated input tokens at the input price plus
     the FULL ``max_tokens`` at the output price. Pricing the output budget rather than a
     guess at the real length is the point — the runaway case is precisely a call that is
-    allowed to generate 16k tokens. ``extra_input_tokens`` covers input that isn't prompt
+    allowed to generate 32k tokens. ``extra_input_tokens`` covers input that isn't prompt
     text (uploaded images/PDFs, whose base64 length says nothing about their token cost)."""
     pin, pout = PRICES.get(model, (0.0, 0.0))
     in_tok = estimate_tokens(system) + estimate_tokens(user_text) + max(0, extra_input_tokens)
