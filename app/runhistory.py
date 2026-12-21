@@ -1,4 +1,4 @@
-"""Three months of running for ``/deep``: weekly volume, per-run detail, every pain mark.
+"""Half a year of running for ``/deep``: weekly volume, per-run detail, every pain mark.
 
 ``/deep`` used to read the same ~two-week payload as the daily report, so a question like
 "why does my shin always hurt" was answered from one run while the volume jump, the too-fast
@@ -14,8 +14,16 @@ from typing import List, Optional
 from app import rundynamics
 from app.statutil import avg
 
-WEEKS = 13
+# Long enough that a build-up is seen against the calm weeks before it: with 13 weeks the
+# window once opened on the very week the volume tripled, and the report saw a steady line.
+WEEKS = 26
 BASE_WEEKS = 4            # a week is compared with the average of this many before it
+MAX_RUNS = 40             # per-run detail stops here; the weekly totals still cover it all
+
+# A week is a jump when it is both this many times its baseline and this much longer: 2 km
+# after 1 km is a big ratio and no load at all.
+JUMP_RATIO = 1.5
+JUMP_MIN_KM = 3.0
 
 # Faster than this over VEHICLE_MIN_KM in one stretch is a car with a forgotten watch in it,
 # not a runner: 2:36/km is quicker than all but elite athletes hold for half a kilometre.
@@ -63,9 +71,10 @@ def _run(row: dict) -> dict:
         if subj["pain"]:
             out["pain_note"] = subj.get("note")
     steps = (row.get("step_match") or {}).get("steps") or []
-    fast = sum(1 for s in steps if not s.get("hit") and (s.get("delta_s") or 0) < 0)
+    fast = [-s["delta_s"] for s in steps if not s.get("hit") and (s.get("delta_s") or 0) < 0]
     if fast:
-        out["steps_faster_than_plan"] = f"{fast}/{len(steps)}"
+        out["steps_faster_than_plan"] = f"{len(fast)}/{len(steps)}"
+        out["fastest_step_s_per_km_over_plan"] = max(fast)
     return {k: v for k, v in out.items() if v is not None}
 
 
@@ -86,6 +95,19 @@ def _weeks(runs: List[dict], today: dt.date) -> List[dict]:
     return out
 
 
+def _jumps(weeks: List[dict]) -> List[dict]:
+    """Weeks well above their own baseline: the comparison the answer hinges on, so it is
+    made here and not left for the model to spot in a table."""
+    out = []
+    for w in weeks:
+        base = w.get("prev4_avg_km")
+        if base is None or w["km"] - base < JUMP_MIN_KM or w["km"] < base * JUMP_RATIO:
+            continue
+        out.append({"from": w["from"], "km": w["km"], "prev4_avg_km": base,
+                    **({"times": round(w["km"] / base, 1)} if base else {})})
+    return out
+
+
 def window_start(today: dt.date) -> dt.date:
     """Monday of the oldest week in the window."""
     return today - dt.timedelta(days=today.weekday(), weeks=WEEKS - 1)
@@ -97,9 +119,12 @@ def build(rows: List[dict], *, today: dt.date) -> Optional[dict]:
     runs = [_run(r) for r in rows if r.get("date")]
     if not runs:
         return None
+    weeks = _weeks(runs, today)
     return {
-        "weeks": _weeks(runs, today),
-        "runs": runs,
+        "weeks": weeks,
+        "volume_jumps": _jumps(weeks),
+        "km_this_week": weeks[-1]["km"],
+        "runs": runs[-MAX_RUNS:],
         "pain_dates": [r["date"] for r in runs if r.get("pain")],
         "runs_without_checkin": sum(1 for r in runs if "pain" not in r),
     }

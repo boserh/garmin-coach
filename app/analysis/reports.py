@@ -419,6 +419,41 @@ def analyze_with_stats(
         raise AnalystError("🌐 Не вдалось з'єднатися з API. Перевір інтернет і спробуй ще.")
 
 
+async def _plan_window(session, user_id: int, today_d: dt.date) -> Optional[list]:
+    """The ``plan_today`` prompt block: the plan's sessions for today and tomorrow, plus the
+    next run when those two days hold none after today."""
+    from app.garmin import repository
+
+    ws = list(await repository.upcoming_plan_workouts(
+        session, user_id, days=PLAN_WINDOW_DAYS, today=today_d))
+    # "📅 наступна пробіжка" is a fixed section of the report, but the window above
+    # is two days wide — a Thursday/Friday pair of strength days pushed Saturday's
+    # run out of sight and the report answered "немає в календарі". So when the
+    # window holds no RUN, carry the first one that follows it; its ``day`` label
+    # ("через 2 дн (сб)") is what tells the analyst to keep the advice strategic.
+    # TODAY's run doesn't count as "next": with a run today and nothing tomorrow the
+    # report narrated today's session and then, for 📅, said there were no further
+    # entries — while Sunday's long run sat in the plan.
+    if not any(plankind.is_run(w.type) and w.date > today_d.isoformat() for w in ws):
+        nxt = await repository.next_planned_run(
+            session, user_id, after=today_d + dt.timedelta(days=PLAN_WINDOW_DAYS - 1))
+        if nxt is not None:
+            ws.append(nxt)
+    if ws:
+        return [
+            {k: v for k, v in {
+                "date": w.date,
+                "type": w.type,
+                "dist_km": w.dist_km,
+                "description": w.description,
+                "steps": w.steps,
+                "exercises": _strength_exercises(w),
+            }.items() if v is not None}
+            for w in ws
+        ]
+    return None
+
+
 async def run_analysis(
     session,
     payload: Union[Payload, dict],
@@ -473,6 +508,17 @@ async def run_analysis(
             await repository.runs_since(
                 session, user_id, runhistory.window_start(today_d).isoformat()),
             today=today_d)
+    if user_id is not None:
+        # Shared by the daily report and /deep. Without the plan and the declared absence
+        # /deep answered "no runs planned" and prescribed two of them on a ski holiday.
+        plan_today = await _plan_window(session, user_id, today_d)
+        # EP-18: the durable athlete model, injected through the one shared helper every
+        # LLM path uses so "what the coach knows" can't drift between surfaces.
+        athlete_profile = await profile_db.build_context(session, user_id)
+        # NF-34: declared away periods, through the same single helper every other
+        # surface reads — so "he's away until the 24th" can't be true for the morning
+        # report and unknown to the Sunday digest.
+        away_ctx = await away_db.build_context(session, user_id, today_d)
     if kind != "deep":
         last = await repository.get_last_report(session, user_id)
         if last:
@@ -480,33 +526,6 @@ async def run_analysis(
             previous_report = {"date": date_prev, "text": text_prev}
 
         if user_id is not None:
-            ws = list(await repository.upcoming_plan_workouts(
-                session, user_id, days=PLAN_WINDOW_DAYS, today=today_d))
-            # "📅 наступна пробіжка" is a fixed section of the report, but the window above
-            # is two days wide — a Thursday/Friday pair of strength days pushed Saturday's
-            # run out of sight and the report answered "немає в календарі". So when the
-            # window holds no RUN, carry the first one that follows it; its ``day`` label
-            # ("через 2 дн (сб)") is what tells the analyst to keep the advice strategic.
-            # TODAY's run doesn't count as "next": with a run today and nothing tomorrow the
-            # report narrated today's session and then, for 📅, said there were no further
-            # entries — while Sunday's long run sat in the plan.
-            if not any(plankind.is_run(w.type) and w.date > today_d.isoformat() for w in ws):
-                nxt = await repository.next_planned_run(
-                    session, user_id, after=today_d + dt.timedelta(days=PLAN_WINDOW_DAYS - 1))
-                if nxt is not None:
-                    ws.append(nxt)
-            if ws:
-                plan_today = [
-                    {k: v for k, v in {
-                        "date": w.date,
-                        "type": w.type,
-                        "dist_km": w.dist_km,
-                        "description": w.description,
-                        "steps": w.steps,
-                        "exercises": _strength_exercises(w),
-                    }.items() if v is not None}
-                    for w in ws
-                ]
             fitness = await build_fitness_context(session, user_id, today=today_d)
             # Fresh personal records (EP-14) — mention a just-set PB in the report.
             from app import records as records_mod
@@ -560,13 +579,6 @@ async def run_analysis(
             # a deviation, so the daily report gains ~120 tokens on the days it has
             # something to say and nothing at all on the days it doesn't.
             intensity_ctx = await build_intensity_context(session, user_id=user_id) or None
-            # EP-18: the durable athlete model, injected through the one shared helper every
-            # LLM path uses so "what the coach knows" can't drift between surfaces.
-            athlete_profile = await profile_db.build_context(session, user_id)
-            # NF-34: declared away periods, through the same single helper every other
-            # surface reads — so "he's away until the 24th" can't be true for the morning
-            # report and unknown to the Sunday digest.
-            away_ctx = await away_db.build_context(session, user_id, today_d)
             # How yesterday's planned session actually went — type, per-rep result, RPE.
             plan_recent = await _plan_recent(session, user_id, today_d)
             # NF-26: a weight line ONLY when it falls fast or falls on a climbing load.
