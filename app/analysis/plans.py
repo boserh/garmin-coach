@@ -15,8 +15,11 @@ from typing import List, Optional, Tuple
 from app import daterel, plankind, planlog, planschedule
 from app.analysis.cache import _build_multisport, build_fitness_context
 from app.analysis.client import (
+    EFFORT_PLAN,
     MODEL_PLAN,
     MODEL_PLAN_GEN,
+    NARRATIVE_MAX_TOKENS,
+    PLAN_GEN_MAX_TOKENS,
     AnalystError,
     CallStats,
     _complete,
@@ -263,13 +266,15 @@ def generate_plan_with_stats(
     ``model`` picks the engine (Opus default, Fable via the form toggle). ``on_text``
     streams the raw reply (``_session_counter`` turns it into a progress line)."""
     model = model or MODEL_PLAN_GEN
-    text, stats = _complete(model, SYSTEM_PLAN, context, "plan", api_key, max_tokens=16000,
+    text, stats = _complete(model, SYSTEM_PLAN, context, "plan", api_key,
+                            max_tokens=PLAN_GEN_MAX_TOKENS, effort=EFFORT_PLAN,
                             on_text=on_text)
     try:
         return _coerce_plan(text), stats
     except Exception:
         retry = dict(context, _note="Поверни ЛИШЕ валідний JSON за схемою, без тексту навколо.")
-        text, stats2 = _complete(model, SYSTEM_PLAN, retry, "plan", api_key, max_tokens=16000,
+        text, stats2 = _complete(model, SYSTEM_PLAN, retry, "plan", api_key,
+                                 max_tokens=PLAN_GEN_MAX_TOKENS, effort=EFFORT_PLAN,
                                  on_text=on_text)
         stats.input_tokens += stats2.input_tokens
         stats.output_tokens += stats2.output_tokens
@@ -298,12 +303,14 @@ def generate_strength_with_stats(
             s = s[i:j + 1]
         return StrengthSession(**json.loads(s))
 
-    text, stats = _complete(model, SYSTEM_STRENGTH_GEN, context, "plan", api_key, max_tokens=1500)
+    text, stats = _complete(model, SYSTEM_STRENGTH_GEN, context, "plan", api_key,
+                            max_tokens=NARRATIVE_MAX_TOKENS)
     try:
         return _parse(text), stats
     except Exception:
         retry = dict(context, _note="Поверни ЛИШЕ валідний JSON сесії за схемою.")
-        text, st2 = _complete(model, SYSTEM_STRENGTH_GEN, retry, "plan", api_key, max_tokens=1500)
+        text, st2 = _complete(model, SYSTEM_STRENGTH_GEN, retry, "plan", api_key,
+                            max_tokens=NARRATIVE_MAX_TOKENS)
         stats.input_tokens += st2.input_tokens
         stats.output_tokens += st2.output_tokens
         stats.cost_usd += st2.cost_usd
@@ -345,7 +352,7 @@ def generate_strength_progression_with_stats(
     # Progression responses are N sessions long — give it real room (same ceiling as the
     # main plan generation, an equally infrequent Opus-affordable call).
     text, stats = _complete(model, SYSTEM_STRENGTH_GEN, context, "plan", api_key,
-                            max_tokens=16000)
+                            max_tokens=PLAN_GEN_MAX_TOKENS, effort=EFFORT_PLAN)
     try:
         return _parse(text), stats
     except Exception:
@@ -353,7 +360,7 @@ def generate_strength_progression_with_stats(
             "Поверни ЛИШЕ валідний JSON за схемою — масив weeks довжиною "
             f"{weeks}, якщо weeks>1 у вхідних даних."))
         text, st2 = _complete(model, SYSTEM_STRENGTH_GEN, retry, "plan", api_key,
-                              max_tokens=16000)
+                              max_tokens=PLAN_GEN_MAX_TOKENS, effort=EFFORT_PLAN)
         stats.input_tokens += st2.input_tokens
         stats.output_tokens += st2.output_tokens
         stats.cost_usd += st2.cost_usd
@@ -583,14 +590,13 @@ async def run_plan_extension(
 # max_tokens output plus a typical context. A ceiling, not a guess at the bill — the
 # confirmation sits BEFORE the call precisely because a ❌ after it would be money spent.
 REBUILD_INPUT_TOKENS_TYPICAL = 20000
-REBUILD_MAX_TOKENS = 16000
 
 
 def rebuild_cost_ceiling_usd(model: Optional[str] = None) -> float:
     from app.analysis.client import PRICES
 
     pin, pout = PRICES.get(model or MODEL_PLAN_GEN, (0.0, 0.0))
-    return (REBUILD_INPUT_TOKENS_TYPICAL * pin + REBUILD_MAX_TOKENS * pout) / 1_000_000
+    return (REBUILD_INPUT_TOKENS_TYPICAL * pin + PLAN_GEN_MAX_TOKENS * pout) / 1_000_000
 
 
 def _rebuild_window(plan, last_date: Optional[str], today: dt.date) -> Tuple[str, str]:

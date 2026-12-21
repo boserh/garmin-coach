@@ -26,38 +26,41 @@ logger = logging.getLogger("claude")
 warnings.filterwarnings("ignore", message="urllib3 v2 only supports OpenSSL")
 
 PRICES = {
-    # Anthropic list prices (platform.claude.com/docs/en/about-claude/pricing), $/1M in/out.
-    # Sonnet 5 introductory pricing through 2026-08-31 — bump to (3.0, 15.0) on 2026-09-01.
+    # Anthropic list prices (platform.claude.com/docs/en/about-claude/models/overview),
+    # $/1M in/out. Superseded models stay listed so an old id is never priced at zero.
+    "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-opus-5-5":   (4.0, 20.0),
+    "claude-fable-5-2":  (8.0, 40.0),   # 2× Opus 5.5
     "claude-sonnet-5":   (2.0, 10.0),
     "claude-sonnet-4-6": (3.0, 15.0),
-    "claude-opus-4-8":   (5.0, 25.0),   # 4.8 dropped to $5/$25 (was $15/$75 on Opus 4.1)
-    "claude-fable-5":    (10.0, 50.0),  # newer flagship — 2× Opus 4.8
+    "claude-opus-4-8":   (5.0, 25.0),
+    "claude-fable-5":    (10.0, 50.0),
 }
-SONNET_5 = "claude-sonnet-5"
-OPUS_4_8 = "claude-opus-4-8"
-FABLE_5 = "claude-fable-5"
+SONNET_5_5 = "claude-sonnet-5-5"
+OPUS_5_5 = "claude-opus-5-5"
+FABLE_5_2 = "claude-fable-5-2"
 
-MODEL_DAILY = SONNET_5       # daily report: small, mechanical → Sonnet
-MODEL_DEEP = OPUS_4_8        # deep-dive analysis: reasoning-heavy + rare → Opus
-MODEL_ASK = SONNET_5         # follow-up Q&A: cheap, grounded in recent reports
-MODEL_ACTIVITY = SONNET_5    # single-activity analysis (/activity)
-MODEL_DIGEST = SONNET_5      # weekly digest (EP-07): compact payload, once/week
-MODEL_COMPARE = SONNET_5     # compare-past-self (NF-06): narrate two windows, on request
-MODEL_WRAPPED = OPUS_4_8     # quarterly/yearly Wrapped (NF-07): one aesthetic longread, rare
-MODEL_INSIGHTS = SONNET_5    # correlation insight (NF-02): narrate found associations, monthly
-MODEL_INJURY = SONNET_5      # injury-radar advisory (NF-04): narrate signals, rare
-MODEL_HEALTH = SONNET_5      # health-alert advisory (EP-08): narrate recovery anomalies, rare
-MODEL_PLAN_GEN = OPUS_4_8    # plan generation default: reasoning-heavy + rare → Opus
-MODEL_PLAN_GEN_ALT = FABLE_5 # alternative plan-gen engine (form toggle)
-MODEL_PLAN = SONNET_5        # plan edits (/plan <text>): small, mechanical → Sonnet
-MODEL_RACE = OPUS_4_8        # race pack (EP-05): reasoning-heavy synthesis, once per race
-MODEL_RACE_DEBRIEF = SONNET_5  # post-race debrief (NF-23): our engine did the maths, Sonnet
+MODEL_DAILY = SONNET_5_5       # daily report: small, mechanical → Sonnet
+MODEL_DEEP = OPUS_5_5        # deep-dive analysis: reasoning-heavy + rare → Opus
+MODEL_ASK = SONNET_5_5         # follow-up Q&A: cheap, grounded in recent reports
+MODEL_ACTIVITY = SONNET_5_5    # single-activity analysis (/activity)
+MODEL_DIGEST = SONNET_5_5      # weekly digest (EP-07): compact payload, once/week
+MODEL_COMPARE = SONNET_5_5     # compare-past-self (NF-06): narrate two windows, on request
+MODEL_WRAPPED = OPUS_5_5     # quarterly/yearly Wrapped (NF-07): one aesthetic longread, rare
+MODEL_INSIGHTS = SONNET_5_5    # correlation insight (NF-02): narrate found associations, monthly
+MODEL_INJURY = SONNET_5_5      # injury-radar advisory (NF-04): narrate signals, rare
+MODEL_HEALTH = SONNET_5_5      # health-alert advisory (EP-08): narrate recovery anomalies, rare
+MODEL_PLAN_GEN = OPUS_5_5    # plan generation default: reasoning-heavy + rare → Opus
+MODEL_PLAN_GEN_ALT = FABLE_5_2 # alternative plan-gen engine (form toggle)
+MODEL_PLAN = SONNET_5_5        # plan edits (/plan <text>): small, mechanical → Sonnet
+MODEL_RACE = OPUS_5_5        # race pack (EP-05): reasoning-heavy synthesis, once per race
+MODEL_RACE_DEBRIEF = SONNET_5_5  # post-race debrief (NF-23): our engine did the maths, Sonnet
                                # only narrates it — ~$0.02, a few times a year
-MODEL_PROFILE = SONNET_5     # coach-memory weekly pass (EP-18 ph2): a small JSON delta,
+MODEL_PROFILE = SONNET_5_5     # coach-memory weekly pass (EP-18 ph2): a small JSON delta,
                              # once a week — ~$0.03/month
-MODEL_CHECKUP = SONNET_5     # health-checkup interpretation: small, on explicit user request
-MODEL_SUPPLEMENTS = SONNET_5 # supplement → lab-monitoring advice: small, on explicit user request
-MODEL_CHECKUP_OCR = SONNET_5 # lab-report photo/PDF → structured checkup: vision, on upload
+MODEL_CHECKUP = SONNET_5_5     # health-checkup interpretation: small, on explicit user request
+MODEL_SUPPLEMENTS = SONNET_5_5 # supplement → lab-monitoring advice: small, on explicit user request
+MODEL_CHECKUP_OCR = SONNET_5_5 # lab-report photo/PDF → structured checkup: vision, on upload
 
 # Which models the plan-setup form may pick from, keyed by the form's short slug.
 PLAN_GEN_MODELS = {"opus": MODEL_PLAN_GEN, "fable": MODEL_PLAN_GEN_ALT}
@@ -66,6 +69,36 @@ PLAN_GEN_MODELS = {"opus": MODEL_PLAN_GEN, "fable": MODEL_PLAN_GEN_ALT}
 def resolve_plan_model(slug: Optional[str]) -> str:
     """Map the form's model slug ('opus'/'fable') to a real model id; default Opus."""
     return PLAN_GEN_MODELS.get((slug or "").lower(), MODEL_PLAN_GEN)
+
+# Models that think on every request: they reject ``thinking: disabled`` with a 400, and
+# effort is the only control over depth. Thinking counts toward ``max_tokens``, so a call on
+# one of these needs a budget with room for it on top of the reply itself.
+ALWAYS_THINKING = frozenset({OPUS_5_5, FABLE_5_2, "claude-fable-5"})
+
+EFFORT_DEFAULT = "medium"
+EFFORT_PLAN = "high"         # plan generation: constraint-heavy and rare
+
+NARRATIVE_MAX_TOKENS = 8000  # short text from an always-thinking model (deep/wrapped/race)
+PLAN_GEN_MAX_TOKENS = 32000  # a whole program as JSON, plus the thinking behind it
+
+# The SDK refuses a non-streaming request it expects to run past 10 minutes (~21k output
+# tokens), so anything above this goes out as a stream even with nobody watching.
+STREAM_ABOVE_TOKENS = 20000
+
+
+def thinking_kwargs(model: str, effort: str = EFFORT_DEFAULT) -> dict:
+    """The thinking/effort part of a request, which every model generation spells its own way.
+
+    Sonnet calls here narrate numbers we already computed, on small ``max_tokens`` budgets
+    that thinking would eat, so they run without it: ``between_tools`` on Sonnet 5.5
+    (which rejects ``disabled``), ``disabled`` on older models. Always-thinking models get an
+    effort level instead. It travels in ``extra_body`` because a deploy does not upgrade
+    packages, and an older SDK rejects an unknown ``output_config`` argument."""
+    if model in ALWAYS_THINKING:
+        return {"extra_body": {"output_config": {"effort": effort}}}
+    if model == SONNET_5_5:
+        return {"thinking": {"type": "between_tools"}}
+    return {"thinking": {"type": "disabled"}}
 
 
 class AnalystError(Exception):
@@ -158,17 +191,19 @@ async def _run_claude(fn, *args, session, user_id=None):
 
 
 def _send(client, kwargs: dict, on_text: Optional[Callable[[str], None]] = None):
-    """The one place a request goes out: ``messages.create`` — or, when a live page is
-    watching (``on_text``), the same request through ``messages.stream``, handing each
-    text delta to ``on_text`` as it arrives and returning the SDK's accumulated final
-    message. Either way the caller gets the same message object back, so usage
-    accounting, error mapping and parsing don't know the difference. ``on_text`` runs on
-    the Claude worker thread — it must be thread-safe (``livejobs.Job.emit_threadsafe``)."""
-    if on_text is None:
+    """The one place a request goes out: ``messages.create``, or the same request through
+    ``messages.stream`` when a live page is watching (``on_text``) or the output budget is
+    past ``STREAM_ABOVE_TOKENS``. Each text delta goes to ``on_text`` as it arrives, and the
+    SDK's accumulated final message comes back. Either way the caller gets the same message
+    object, so usage accounting, error mapping and parsing don't know the difference.
+    ``on_text`` runs on the Claude worker thread — it must be thread-safe
+    (``livejobs.Job.emit_threadsafe``)."""
+    if on_text is None and kwargs["max_tokens"] <= STREAM_ABOVE_TOKENS:
         return client.messages.create(**kwargs)
     with client.messages.stream(**kwargs) as stream:
-        for text in stream.text_stream:
-            on_text(text)
+        if on_text is not None:
+            for text in stream.text_stream:
+                on_text(text)
         return stream.get_final_message()
 
 
@@ -189,10 +224,12 @@ class CallStats:
 
 def _complete(model: str, system: str, user_content: dict, kind: str,
               api_key: Optional[str], max_tokens: int = 1200,
-              on_text: Optional[Callable[[str], None]] = None) -> Tuple[str, CallStats]:
+              on_text: Optional[Callable[[str], None]] = None,
+              effort: str = EFFORT_DEFAULT) -> Tuple[str, CallStats]:
     """One Claude completion → (text, stats). Centralises usage accounting + error
     mapping (used by the plan calls; the older report calls keep their inline copies).
-    ``on_text`` streams it to a live page — see ``_send``."""
+    ``on_text`` streams it to a live page — see ``_send``. ``effort`` only reaches models
+    that always think — see ``thinking_kwargs``."""
     from anthropic import APIConnectionError, APIStatusError
 
     from app.analysis import budget
@@ -204,14 +241,7 @@ def _complete(model: str, system: str, user_content: dict, kind: str,
         messages=[{"role": "user",
                    "content": json.dumps(user_content, ensure_ascii=False)}],
     )
-    # Sonnet 5 runs adaptive thinking by default when `thinking` is omitted (unlike
-    # Sonnet 4.6, which ran without it) — with these small max_tokens budgets, thinking
-    # can eat the whole budget and leave no room for the actual text (empty response,
-    # stop_reason=max_tokens). These are mechanical/narration calls that never wanted
-    # thinking, so disable it explicitly. Fable 5 rejects an explicit disable (400) but
-    # always thinks regardless, so it's excluded here.
-    if model != FABLE_5:
-        kwargs["thinking"] = {"type": "disabled"}
+    kwargs.update(thinking_kwargs(model, effort))
 
     # Forensic copy of the outgoing request (no-op unless PROMPT_DUMP_DIR is set) — local
     # import, same as budget above, so a debug switch can't introduce an import cycle.
@@ -251,7 +281,7 @@ def _complete_vision(
     ``(media_type, data_b64)`` pair in ``files`` — several files in ONE request (up to
     CHECKUP_UPLOAD_BATCH_MAX) so Claude can tell whether they're pages of the same
     report or separate documents, instead of guessing that page-by-page. Everything
-    else (thinking disabled, usage accounting, error mapping) mirrors ``_complete``."""
+    else (thinking off, usage accounting, error mapping) mirrors ``_complete``."""
     from anthropic import APIConnectionError, APIStatusError
 
     from app.analysis import budget
@@ -271,8 +301,7 @@ def _complete_vision(
         model=model, max_tokens=max_tokens, system=system,
         messages=[{"role": "user", "content": content}],
     )
-    if model != FABLE_5:
-        kwargs["thinking"] = {"type": "disabled"}
+    kwargs.update(thinking_kwargs(model))
 
     # Forensic copy (no-op unless PROMPT_DUMP_DIR is set). The user turn here is raw
     # base64 image/PDF blocks — dump their shape, never the bytes, or one checkup upload
@@ -285,7 +314,7 @@ def _complete_vision(
     )
 
     try:
-        msg = _get_client(api_key).messages.create(**kwargs)
+        msg = _send(_get_client(api_key), kwargs)
         stats = CallStats(kind=kind, model=model)
         usage = getattr(msg, "usage", None)
         if usage:
@@ -336,11 +365,7 @@ def _complete_tools(
         model=model, max_tokens=max_tokens, system=system,
         messages=messages, tools=tools,
     )
-    # See _complete() above: Sonnet 5 defaults to adaptive thinking when `thinking` is
-    # omitted, which can silently eat the whole max_tokens budget. /ask never wanted
-    # thinking, so disable it explicitly (skip for Fable 5, which rejects the flag).
-    if model != FABLE_5:
-        kwargs["thinking"] = {"type": "disabled"}
+    kwargs.update(thinking_kwargs(model))
 
     # Forensic copy (no-op unless PROMPT_DUMP_DIR is set). /ask is a loop, so this writes
     # one file per ROUND: the growing `messages` list is what the model actually saw that

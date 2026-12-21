@@ -39,7 +39,7 @@ from app.analysis.cache import (  # noqa: F401
     build_fitness_context,
 )
 from app.analysis.client import (  # noqa: F401
-    FABLE_5,
+    FABLE_5_2,
     MODEL_ACTIVITY,
     MODEL_ASK,
     MODEL_CHECKUP,
@@ -57,10 +57,10 @@ from app.analysis.client import (  # noqa: F401
     MODEL_RACE,
     MODEL_SUPPLEMENTS,
     MODEL_WRAPPED,
-    OPUS_4_8,
+    OPUS_5_5,
     PLAN_GEN_MODELS,
     PRICES,
-    SONNET_5,
+    SONNET_5_5,
     AnalystError,
     CallStats,
     _clients,
