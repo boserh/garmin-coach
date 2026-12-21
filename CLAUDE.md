@@ -336,7 +336,7 @@ app/
                                 bounds for a chat-requested change, strength-day remap,
                                 confirmation lines; the rebuild is analysis.plans.run_plan_rebuild
   gap.py                        EP-15: grade-adjusted pace (GAP) — elevation smoothing + Minetti cost model
-  runhistory.py                 pure: 13 weeks of running for /deep — weekly volume vs the 4 weeks
+  runhistory.py                 pure: 26 weeks of running for /deep — weekly volume vs the 4 weeks
                                 before, cadence, check-ins/pain; cuts a watch left on in a car
   daterel.py                     relative day labels (сьогодні/вчора/через N дн) for LLM context
   injury.py                       NF-04: pure injury-risk detector

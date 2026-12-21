@@ -1,4 +1,4 @@
-"""/deep reads three months of running, not the daily report's two weeks."""
+"""/deep reads half a year of running, not the daily report's two weeks."""
 import datetime as dt
 from unittest.mock import patch
 
@@ -28,11 +28,11 @@ def _series(*parts, step=0.1, cad=155):
 
 
 def test_weeks_include_the_empty_ones_and_carry_their_baseline():
-    h = runhistory.build([_row("2026-09-28", 5), _row("2026-10-06", 5), _row("2026-10-11", 9.5)],
+    h = runhistory.build([_row("2026-06-29", 5), _row("2026-07-07", 5), _row("2026-07-12", 9.5)],
                          today=TODAY)
     weeks = h["weeks"]
     assert len(weeks) == runhistory.WEEKS
-    assert weeks[0]["from"] == runhistory.window_start(TODAY).isoformat() == "2026-09-28"
+    assert weeks[0]["from"] == runhistory.window_start(TODAY).isoformat() == "2026-06-29"
     assert [w["km"] for w in weeks[:3]] == [5.0, 14.5, 0.0]
     assert weeks[4]["prev4_avg_km"] == pytest.approx(4.9)
     assert "prev4_avg_km" not in weeks[3]
@@ -66,8 +66,58 @@ def test_pain_cadence_and_too_fast_steps_travel_with_the_run():
     assert fine["pain"] is False
     assert (hurt["pain_note"], hurt["cadence"], hurt["steps_faster_than_plan"]) == (
         "гомілка", 157, "1/3")
+    assert hurt["fastest_step_s_per_km_over_plan"] == 27
     assert "pain" not in silent      # no check-in is not "no pain"
     assert h["pain_dates"] == ["2026-10-21"] and h["runs_without_checkin"] == 1
+
+
+def test_the_autumn_that_was_reported_as_steady_is_a_jump():
+    """Real case: 4-11 km a week, then 15/14/16 and shin pain. The old 13-week window opened
+    on the first big week, so the answer said the volume had not jumped."""
+    kms = {"2026-09-02": 4.0, "2026-09-07": 4.1, "2026-09-13": 7.0, "2026-09-16": 5.5,
+           "2026-09-23": 4.5, "2026-09-30": 6.2, "2026-10-04": 9.0, "2026-10-06": 5.2,
+           "2026-10-10": 8.6, "2026-10-13": 6.0, "2026-10-18": 10.0, "2026-10-21": 6.8,
+           "2026-12-21": 6.0}
+    h = runhistory.build([_row(d, km) for d, km in kms.items()], today=TODAY)
+    jump = next(j for j in h["volume_jumps"] if j["from"] == "2026-09-28")
+    assert (jump["km"], jump["prev4_avg_km"], jump["times"]) == (15.2, 6.3, 2.4)
+    assert h["km_this_week"] == 6.0
+
+
+def test_a_first_short_run_is_not_a_jump():
+    h = runhistory.build([_row("2026-12-01", 2)], today=TODAY)
+    assert h["volume_jumps"] == []
+
+
+def test_run_detail_is_capped_but_the_weeks_are_not():
+    days = [TODAY - dt.timedelta(days=n) for n in range(100, 0, -1)]
+    h = runhistory.build([_row(d.isoformat(), 5) for d in days], today=TODAY)
+    assert len(h["runs"]) == runhistory.MAX_RUNS
+    assert sum(w["runs"] for w in h["weeks"]) == 100
+
+
+async def test_deep_knows_the_plan_and_the_absence(session):
+    from app.db.models import AwayPeriod, PlannedWorkout, TrainingPlan
+
+    uid = 995
+    plan = TrainingPlan(user_id=uid, goal="general", status="active")
+    session.add(plan)
+    await session.flush()
+    session.add(PlannedWorkout(plan_id=plan.id, date="2026-12-29", type="easy", dist_km=4.0,
+                               status="planned"))
+    session.add(AwayPeriod(user_id=uid, start_date="2026-12-19", end_date="2026-12-27"))
+    await session.commit()
+    seen = []
+
+    def fake(*args, **kw):
+        seen.extend(args)
+        return "ok", CallStats(kind="deep", model="m")
+
+    with patch.object(reports, "analyze_with_stats", fake):
+        await reports.run_analysis(session, {"daily": [], "recent_activities": []}, user_id=uid,
+                                   question="why", deep=True, today=TODAY)
+    assert any(isinstance(a, list) and a[0]["date"] == "2026-12-29" for a in seen if a)
+    assert any(isinstance(a, dict) and "periods" in a for a in seen)
 
 
 def test_no_runs_no_block():
