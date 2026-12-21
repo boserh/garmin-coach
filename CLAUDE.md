@@ -379,7 +379,8 @@ app/
     budget.py             OPS-11: the spend breaker — period ceilings + a per-call ceiling
     plans.py              plan generation/edit/adaptation/extension/strength-progression
     reports.py             activity/checkup/supplement analysis, /ask agent + tools, compare/wrapped/insights
-    prompts.py               SYSTEM_* prompt templates
+    prompts.py               SYSTEM_* prompt templates; daily_system() sends the daily report only
+                             the sections whose field is in the request (add a field → add a section)
   routers/
     auth.py         GET/POST /login, GET /logout, GET/POST /register
     settings.py       /settings (own creds), /admin/users (admin) + impersonate start/stop

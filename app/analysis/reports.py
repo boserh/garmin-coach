@@ -65,7 +65,6 @@ from app.analysis.dump import dump_request
 from app.analysis.plans import _days_to_target, _recent_compliance
 from app.analysis.prompts import (
     ASK_PLAN_CHANGE_SECTION,
-    SYSTEM,
     SYSTEM_ACTIVITY,
     SYSTEM_ASK_TOOLS,
     SYSTEM_CHECKUP,
@@ -80,6 +79,7 @@ from app.analysis.prompts import (
     SYSTEM_RACE_DEBRIEF,
     SYSTEM_SUPPLEMENTS,
     SYSTEM_WRAPPED,
+    daily_system,
 )
 from app.core.config import settings
 from app.db import away as away_db
@@ -359,7 +359,8 @@ def analyze_with_stats(
     # NF-31: only on the day the heat/altitude acclimation class changed (guarded).
     if acclimation:
         user_content["acclimation"] = acclimation
-    dump_request(kind=kind, model=model, system=SYSTEM,
+    system = daily_system(user_content)
+    dump_request(kind=kind, model=model, system=system,
                  user_content=user_content, max_tokens=max_tokens)
     try:
         from anthropic import APIConnectionError, APIStatusError
@@ -367,7 +368,7 @@ def analyze_with_stats(
         msg = _get_client(api_key).messages.create(
             model=model,
             max_tokens=max_tokens,
-            system=SYSTEM,
+            system=system,
             **thinking_kwargs(model),
             messages=[{"role": "user",
                        "content": json.dumps(user_content, ensure_ascii=False)}],
