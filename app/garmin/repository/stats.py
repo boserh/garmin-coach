@@ -203,6 +203,28 @@ async def recent_runs_with_series(
     return out
 
 
+async def runs_since(session: AsyncSession, user_id: int, since: str) -> List[dict]:
+    """Every run from ``since`` (ISO) on, oldest first, with the per-point series, the
+    check-in and the step match: the input of ``app.runhistory``."""
+    rows = (
+        await session.execute(
+            select(ActivityRecord).where(
+                ActivityRecord.user_id == user_id,
+                ActivityRecord.type.like("%run%"),
+                ActivityRecord.date.is_not(None),
+                ActivityRecord.date >= since,
+                ActivityRecord.is_hidden.is_(False),   # ST-17
+            ).order_by(ActivityRecord.date, ActivityRecord.id)
+        )
+    ).scalars().all()
+    return [
+        {"date": a.date, "dur_min": a.dur_min, "dist_km": a.dist_km, "avg_hr": a.avg_hr,
+         "max_hr": a.max_hr, "series": a.series, "subjective": a.subjective,
+         "step_match": a.step_match}
+        for a in rows
+    ]
+
+
 # EP-09 /ask tool: run-volume metrics reuse weekly_run_volume's buckets; anything else in
 # ASK_DAILY_FIELDS is averaged per ISO week from query_daily.
 _ASK_WEEKLY_RUN_KEYS = {"run_km": "km", "run_count": "runs", "longest_km": "longest_km"}

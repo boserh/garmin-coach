@@ -288,6 +288,7 @@ def analyze_with_stats(
     plan_recent: Optional[list] = None,
     body_weight: Optional[dict] = None,
     acclimation: Optional[dict] = None,
+    run_history: Optional[dict] = None,
 ) -> Tuple[str, CallStats]:
     """Run analysis and return (text, stats). Raises AnalystError on API failure.
 
@@ -359,6 +360,10 @@ def analyze_with_stats(
     # NF-31: only on the day the heat/altitude acclimation class changed (guarded).
     if acclimation:
         user_content["acclimation"] = acclimation
+    # /deep only: the daily payload spans two weeks, which hides breaks and volume jumps.
+    if run_history:
+        user_content["run_history"] = {
+            **run_history, "runs": daterel.annotate(run_history["runs"], today_iso)}
     system = daily_system(user_content)
     dump_request(kind=kind, model=model, system=system,
                  user_content=user_content, max_tokens=max_tokens)
@@ -461,6 +466,13 @@ async def run_analysis(
     body_weight = None
     acclimation_ctx = None
     acclim_status = None
+    run_history = None
+    if deep and user_id is not None:
+        from app import runhistory
+        run_history = runhistory.build(
+            await repository.runs_since(
+                session, user_id, runhistory.window_start(today_d).isoformat()),
+            today=today_d)
     if kind != "deep":
         last = await repository.get_last_report(session, user_id)
         if last:
@@ -567,7 +579,8 @@ async def run_analysis(
         _as_dict(payload, today=today_iso), question or _DEFAULT_DAILY_Q, model,
         previous_report, weather, plan_today, fitness, records, norm,
         subjective, health_alerts, fueling, today_iso, intensity_ctx,
-        athlete_profile, away_ctx, plan_recent, body_weight, acclimation_ctx)
+        athlete_profile, away_ctx, plan_recent, body_weight, acclimation_ctx,
+        run_history)
 
     # analyze_with_stats takes its context as positional args (not a single ``context`` dict
     # like the other narrations), so bind them in a closure that matches the engine's
@@ -579,6 +592,7 @@ async def run_analysis(
             plan_today, fitness, records, norm, subjective, health_alerts, fueling,
             today_iso, intensity_ctx, athlete_profile, away_ctx, plan_recent,
             body_weight, acclimation_ctx,
+            **({"run_history": run_history} if run_history else {}),
         )
 
     # ``question or None``: /report's default daily prompt is logged as NULL (CLAUDE.md), so

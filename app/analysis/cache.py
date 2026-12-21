@@ -247,7 +247,8 @@ def _cache_key(data: dict, question: str, model: str, previous_report: Optional[
                away: Optional[dict] = None,
                plan_recent: Optional[list] = None,
                body_weight: Optional[dict] = None,
-               acclimation: Optional[dict] = None) -> str:
+               acclimation: Optional[dict] = None,
+               run_history: Optional[dict] = None) -> str:
     # ``today`` is the user's own date (their timezone, ST-14) when the caller knows it —
     # it is part of the prompt (and of every relative-day label built from it), so it must
     # be part of the key. Falls back to the process date for callers without a user.
@@ -287,6 +288,8 @@ def _cache_key(data: dict, question: str, model: str, previous_report: Optional[
     # NF-31: likewise only on the day an acclimation class change is announced.
     if acclimation:
         material["acclimation"] = acclimation
+    if run_history:
+        material["run_history"] = run_history
     blob = json.dumps(material, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
