@@ -85,4 +85,4 @@ async def test_the_forecast_reaches_the_analyst_only_with_a_run_ahead(session, m
 
 
 def test_an_announced_trip_is_not_proof_of_training():
-    assert "це НАМІР, а не факт" in prompts.AWAY_BLOCK
+    assert "Говори про навантаження відпустки ЛИШЕ з recorded" in prompts.AWAY_BLOCK
