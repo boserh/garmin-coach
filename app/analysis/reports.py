@@ -419,6 +419,25 @@ def analyze_with_stats(
         raise AnalystError("🌐 Не вдалось з'єднатися з API. Перевір інтернет і спробуй ще.")
 
 
+def _run_ahead(plan_today: Optional[list], payload: Union[Payload, dict],
+               today_d: dt.date) -> bool:
+    """Is there a run still to do today or tomorrow, i.e. can a forecast change any advice?
+
+    Our own plan answers first (``plan_today`` holds only sessions still ``planned``). Without
+    one the Garmin calendar does, but it keeps today's entry after the run is done, so a run
+    recorded today takes that entry out."""
+    today_iso = today_d.isoformat()
+    days = {today_iso, (today_d + dt.timedelta(days=1)).isoformat()}
+    if plan_today:
+        return any(plankind.is_run(s.get("type")) and s.get("date") in days
+                   for s in plan_today)
+    d = payload.model_dump() if isinstance(payload, Payload) else payload
+    if any(a.get("date") == today_iso and "run" in (a.get("type") or "")
+           for a in d.get("recent_activities") or []):
+        days.discard(today_iso)
+    return any(p.get("date") in days for p in d.get("planned_runs") or [])
+
+
 async def _plan_window(session, user_id: int, today_d: dt.date) -> Optional[list]:
     """The ``plan_today`` prompt block: the plan's sessions for today and tomorrow, plus the
     next run when those two days hold none after today."""
@@ -534,7 +553,7 @@ async def run_analysis(
             # Personal baselines (NF-01) — "today vs your norm" from the last ~90 days.
             from app import baselines
             history = await repository.read_history(session, user_id, days=baselines.WINDOW_DAYS)
-            norm = baselines.compute_baselines(history)
+            norm = baselines.for_report(baselines.compute_baselines(history))
             # NF-31: heat/altitude acclimation from the same 90-day slice. The report hears
             # about it once per class change; the first reading is a silent baseline.
             from app import acclimation as acclim_mod
@@ -584,6 +603,11 @@ async def run_analysis(
             # NF-26: a weight line ONLY when it falls fast or falls on a climbing load.
             body_weight = await build_body_weight_context(session, user_id=user_id,
                                                           today=today_d)
+
+    # No run ahead, no forecast: told in the prompt to leave the weather out, the model kept
+    # adding a line about it. Dropped before the cache key, so key and prompt still agree.
+    if weather and not _run_ahead(plan_today, payload, today_d):
+        weather = None
 
     # Dedup-cache check — same key inputs as analyze_with_stats builds its prompt from
     # (the README pitfall: every piece of Claude context must be part of the key).

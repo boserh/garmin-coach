@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import away as away_rules
-from app.db.models import AwayPeriod
+from app.db.models import ActivityRecord, AwayPeriod
 
 logger = logging.getLogger("api")
 
@@ -110,7 +110,19 @@ async def build_context(session: AsyncSession, user_id: Optional[int],
     d = today or dt.date.today()
     since = min(d, week_start or d) - dt.timedelta(days=CONTEXT_LOOKBACK_DAYS)
     rows = await list_periods(session, user_id, since=since)
-    return away_rules.to_context(rows, d, week_start=week_start, week_end=week_end)
+    if not rows:
+        return None
+    first = min(r["start_date"] for r in rows)
+    acts = (await session.execute(
+        select(ActivityRecord.date, ActivityRecord.type, ActivityRecord.dur_min).where(
+            ActivityRecord.user_id == user_id,
+            ActivityRecord.date >= first,
+            ActivityRecord.is_hidden.is_(False),
+        ).order_by(ActivityRecord.date)
+    )).all()
+    return away_rules.to_context(
+        rows, d, week_start=week_start, week_end=week_end,
+        activities=[{"date": a.date, "type": a.type, "dur_min": a.dur_min} for a in acts])
 
 
 async def apply_pending(session: AsyncSession, user_id: int,

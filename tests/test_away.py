@@ -579,3 +579,41 @@ def _away_row_id(html: str):
 
     ids = _re.findall(r'action="/me/away/(\d+)/delete"', html)
     return int(ids[-1]) if ids else None
+
+
+def test_a_declared_sport_week_with_nothing_recorded_is_not_described_as_load():
+    """Live case: "skiing" declared, no activity logged, and the report kept saying the body
+    gets no rest from daily skiing."""
+    p = _period("2026-08-14", "2026-08-20", "sport", "лижі")
+    junk = [{"date": "2026-08-15", "type": "tennis_v2", "dur_min": 2.0}]
+    item = away.to_context([p], TODAY, activities=junk)["periods"][0]
+    assert item["recorded"] == [] and "expect" not in item and item["note"] == "лижі"
+
+
+def test_what_was_recorded_travels_and_keeps_the_expectation():
+    p = _period("2026-08-14", "2026-08-20", "sport", "лижі")
+    acts = [{"date": "2026-08-13", "type": "running", "dur_min": 40},
+            {"date": "2026-08-15", "type": "resort_skiing", "dur_min": 180.4}]
+    item = away.to_context([p], TODAY, activities=acts)["periods"][0]
+    assert item["recorded"] == [{"date": "2026-08-15", "type": "resort_skiing", "dur_min": 180}]
+    assert item["expect"]
+
+
+def test_an_upcoming_period_has_nothing_to_record_yet():
+    p = _period("2026-09-01", "2026-09-05", "sport", "кайт")
+    item = away.to_context([p], TODAY, activities=[])["periods"][0]
+    assert "recorded" not in item and item["expect"]
+
+
+async def test_build_context_reads_the_recorded_activities(session):
+    from app.db import away as away_db
+    from app.db.models import ActivityRecord, AwayPeriod
+
+    session.add(AwayPeriod(user_id=880, start_date="2026-12-17", end_date="2026-12-27",
+                           kind="sport", note="лижі"))
+    session.add(ActivityRecord(user_id=880, activity_id=88001, date="2026-12-21",
+                               type="running", dur_min=41.9))
+    await session.commit()
+    ctx = await away_db.build_context(session, 880, dt.date(2026, 12, 21))
+    assert ctx["periods"][0]["recorded"] == [
+        {"date": "2026-12-21", "type": "running", "dur_min": 42}]

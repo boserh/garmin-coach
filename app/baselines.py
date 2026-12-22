@@ -38,6 +38,12 @@ _METRICS = {
     "bb_charged":  {"label": "нічний заряд Body Battery", "higher_better": True, "round": 0},
 }
 
+# How far past the edge of the band a value has to be before the report may call it unusual.
+# The band is the middle HALF of the days, so half of all days sit outside it by definition,
+# most of them by a point or two.
+_EDGE_MARGIN = {"resting_hr": 1, "hrv_avg": 2, "sleep_score": 2, "sleep_h": 0.3,
+                "stress_avg": 2, "bb_charged": 2}
+
 # Need at least this many days of a metric before its band means anything (a handful of
 # points gives a meaningless "band"). New users / sparse metrics are simply skipped.
 MIN_SAMPLES = 14
@@ -189,3 +195,31 @@ def compute_baselines(history: List[dict], *, min_samples: int = MIN_SAMPLES) ->
     if not out:
         return None
     return {"window_days": WINDOW_DAYS, "recent_days": RECENT_DAYS, "metrics": out}
+
+
+def for_report(norm: Optional[dict]) -> Optional[dict]:
+    """``norm`` as the daily report reads it: a metric at or near its band says so and brings
+    no band to compare with.
+
+    Asked in the prompt to ignore a one-point miss, the model still wrote "45, below your
+    usual 46-57" and built a conclusion on it. Without the numbers it has nothing to misread.
+    Only the prompt's copy changes; ``health`` and ``sleepnudge`` keep their own thresholds."""
+    if not norm:
+        return norm
+    metrics = {}
+    for key, entry in norm["metrics"].items():
+        margin = _EDGE_MARGIN.get(key, 0)
+        entry = dict(entry)
+        near = _near(entry["cur"], entry["band"], margin)
+        if near:
+            entry["pos"] = "normal"
+            entry.pop("band")
+        if "recent" in entry and _near(entry["cur"], entry["recent"]["band"], margin):
+            entry["pos_recent"] = "normal"
+            entry["recent"] = {k: v for k, v in entry["recent"].items() if k != "band"}
+        metrics[key] = entry
+    return {**norm, "metrics": metrics}
+
+
+def _near(cur: float, band: Sequence[float], margin: float) -> bool:
+    return band[0] - margin <= cur <= band[1] + margin
