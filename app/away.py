@@ -261,8 +261,27 @@ def current(periods: Iterable[dict], today) -> Optional[dict]:
     return min(hits, key=lambda p: p["start_date"]) if hits else None
 
 
+# Activities shorter than this are an accidental start, not training (a 2-minute "tennis").
+MIN_ACTIVITY_MIN = 10
+MAX_RECORDED = 10
+
+
+def _recorded(period: dict, activities: Iterable[dict], today: dt.date) -> List[dict]:
+    """Activities actually recorded on this period's days so far."""
+    out = []
+    for a in activities or []:
+        if (a.get("dur_min") or 0) < MIN_ACTIVITY_MIN or not covers(period, a.get("date")):
+            continue
+        if a["date"] > today.isoformat():
+            continue
+        out.append({"date": a["date"], "type": a.get("type"),
+                    "dur_min": round(a.get("dur_min") or 0)})
+    return out[-MAX_RECORDED:]
+
+
 def to_context(periods: Iterable[dict], today, *,
-               week_start=None, week_end=None) -> Optional[dict]:
+               week_start=None, week_end=None,
+               activities: Optional[Iterable[dict]] = None) -> Optional[dict]:
     """The prompt block, or ``None`` when there is nothing to say.
 
     ``None`` rather than an empty structure, exactly like ``app.profile.to_context``: a user
@@ -271,7 +290,12 @@ def to_context(periods: Iterable[dict], today, *,
 
     Carries at most three periods — the one covering today, the next one coming up, and (when
     a week window is given) any period that overlaps that week. ``days_in_week`` is what
-    stops the digest reading a deliberate zero as a failure."""
+    stops the digest reading a deliberate zero as a failure.
+
+    With ``activities`` (``[{date, type, dur_min}]``), a period that has started carries
+    ``recorded``: what the watch actually logged on its days. Declared "skiing" is a plan;
+    when nothing at all was logged the kind's stock ``expect`` ("the body does not rest") is
+    left out, because the reports kept narrating it as hard days that never happened."""
     d = _coerce_date(today) or dt.date.today()
     ws, we = _coerce_date(week_start), _coerce_date(week_end)
     rows = [p for p in periods or [] if p.get("start_date") and p.get("end_date")]
@@ -320,6 +344,10 @@ def to_context(periods: Iterable[dict], today, *,
         }
         if p.get("note"):
             item["note"] = p["note"]
+        if activities is not None and st != "upcoming":
+            item["recorded"] = _recorded(p, activities, d)
+            if not item["recorded"]:
+                item.pop("expect")
         if st == "active":
             item["days_left"] = (end_d - d).days
         elif st == "upcoming":
