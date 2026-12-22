@@ -39,7 +39,7 @@ def messages(monkeypatch):
     return m
 
 
-@pytest.mark.parametrize("model", [client.OPUS_5_5, client.FABLE_5_2])
+@pytest.mark.parametrize("model", [client.OPUS_5_6, client.FABLE_5_2])
 def test_always_thinking_models_get_effort_and_no_thinking_switch(model):
     kw = client.thinking_kwargs(model, "high")
     assert kw == {"extra_body": {"output_config": {"effort": "high"}}}
@@ -59,15 +59,15 @@ def test_deep_gets_room_to_think_and_the_daily_report_stays_small(messages):
     reports.analyze_with_stats({}, "q", deep=True, today="2026-12-21")
     reports.analyze_with_stats({}, "q", today="2026-12-21")
     deep, daily = (kw for _, kw in messages.sent)
-    assert deep["model"] == client.OPUS_5_5 and "thinking" not in deep
+    assert deep["model"] == client.OPUS_5_6 and "thinking" not in deep
     assert deep["max_tokens"] == client.NARRATIVE_MAX_TOKENS
     assert daily["thinking"] == {"type": "between_tools"} and daily["max_tokens"] == 2000
 
 
 def test_a_big_budget_is_streamed_even_with_nobody_watching(messages):
     """The SDK raises on a plain request with this large a max_tokens."""
-    client._complete(client.OPUS_5_5, "s", {}, "plan", "k", client.PLAN_GEN_MAX_TOKENS)
-    client._complete(client.OPUS_5_5, "s", {}, "race", "k", client.NARRATIVE_MAX_TOKENS)
+    client._complete(client.OPUS_5_6, "s", {}, "plan", "k", client.PLAN_GEN_MAX_TOKENS)
+    client._complete(client.OPUS_5_6, "s", {}, "race", "k", client.NARRATIVE_MAX_TOKENS)
     assert [how for how, _ in messages.sent] == ["stream", "create"]
 
 

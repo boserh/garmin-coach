@@ -44,6 +44,10 @@ _METRICS = {
 _EDGE_MARGIN = {"resting_hr": 1, "hrv_avg": 2, "sleep_score": 2, "sleep_h": 0.3,
                 "stress_avg": 2, "bb_charged": 2}
 
+# Totals and averages over the whole day. Today's are unfinished: at 8 am the "average stress"
+# is the average of a night's sleep, always far below a norm built from full days.
+WHOLE_DAY_KEYS = ("stress_avg", "stress_max", "bb_drained")
+
 # Need at least this many days of a metric before its band means anything (a handful of
 # points gives a meaningless "band"). New users / sparse metrics are simply skipped.
 MIN_SAMPLES = 14
@@ -197,26 +201,34 @@ def compute_baselines(history: List[dict], *, min_samples: int = MIN_SAMPLES) ->
     return {"window_days": WINDOW_DAYS, "recent_days": RECENT_DAYS, "metrics": out}
 
 
+def without_partial_day(rows: Sequence[dict], today) -> List[dict]:
+    """``rows`` with today's still-accumulating values blanked, so the newest one left is
+    the last complete day's (and carries ``stale_days`` to say so)."""
+    iso = str(today)[:10]
+    return [{**r, **{k: None for k in WHOLE_DAY_KEYS if k in r}}
+            if str(r.get("date"))[:10] == iso else r for r in rows]
+
+
 def for_report(norm: Optional[dict]) -> Optional[dict]:
-    """``norm`` as the daily report reads it: a metric at or near its band says so and brings
-    no band to compare with.
+    """``norm`` as the daily report reads it: a metric at or near its norm says so and brings
+    no band or median to compare with.
 
     Asked in the prompt to ignore a one-point miss, the model still wrote "45, below your
-    usual 46-57" and built a conclusion on it. Without the numbers it has nothing to misread.
-    Only the prompt's copy changes; ``health`` and ``sleepnudge`` keep their own thresholds."""
+    usual 46-57" and built a conclusion on it; with the band gone it compared against the
+    median instead. Without the numbers it has nothing to misread. The recent window decides
+    when there is one, because that is the norm the report narrates; ``trend`` stays, so a
+    real drift can still be told. Only the prompt's copy changes: ``health`` and
+    ``sleepnudge`` keep their own thresholds."""
     if not norm:
         return norm
     metrics = {}
     for key, entry in norm["metrics"].items():
-        margin = _EDGE_MARGIN.get(key, 0)
-        entry = dict(entry)
-        near = _near(entry["cur"], entry["band"], margin)
-        if near:
+        band = (entry.get("recent") or entry)["band"]
+        if _near(entry["cur"], band, _EDGE_MARGIN.get(key, 0)):
+            entry = {k: v for k, v in entry.items() if k not in ("p50", "band", "recent")}
             entry["pos"] = "normal"
-            entry.pop("band")
-        if "recent" in entry and _near(entry["cur"], entry["recent"]["band"], margin):
-            entry["pos_recent"] = "normal"
-            entry["recent"] = {k: v for k, v in entry["recent"].items() if k != "band"}
+            if "pos_recent" in entry:
+                entry["pos_recent"] = "normal"
         metrics[key] = entry
     return {**norm, "metrics": metrics}
 

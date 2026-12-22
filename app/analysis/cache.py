@@ -106,6 +106,10 @@ def _as_dict(payload: Union[Payload, dict], *, today: Optional[str] = None) -> d
     d = payload.model_dump() if isinstance(payload, Payload) else payload
     daily = d.get("daily")
     if daily:
+        if today:
+            from app import baselines
+            daily = baselines.without_partial_day(
+                [x.model_dump() if hasattr(x, "model_dump") else x for x in daily], today)
         d = {**d, "daily": [_trim_day(x) if isinstance(x, dict) else x for x in daily]}
     acts = d.get("recent_activities")
     if acts:

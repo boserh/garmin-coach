@@ -57,7 +57,7 @@ from app.analysis.client import (  # noqa: F401
     MODEL_RACE,
     MODEL_SUPPLEMENTS,
     MODEL_WRAPPED,
-    OPUS_5_5,
+    OPUS_5_6,
     PLAN_GEN_MODELS,
     PRICES,
     SONNET_5_5,

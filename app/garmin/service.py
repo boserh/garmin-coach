@@ -681,6 +681,14 @@ async def _incomplete_days_to_refetch(
             if completeness.daily_completeness(s, expected)}
 
 
+def _over_stored(stored: dict, fresh: dict) -> dict:
+    """A re-read day: fresh values win, but a field that failed to load keeps the stored one."""
+    out = {**stored, **{k: v for k, v in fresh.items() if v is not None}}
+    out["extra"] = {**(stored.get("extra") or {}), **(fresh.get("extra") or {})} or None
+    out["has_data"] = bool(stored.get("has_data") or fresh.get("has_data"))
+    return out
+
+
 def _parse_iso(iso: str) -> dt.date:
     return dt.date.fromisoformat(iso)
 
@@ -731,12 +739,24 @@ async def build_payload_cached(
         # refetch. A fully complete day in the window is NOT refetched (no wasted request).
         refetch_incomplete = await _incomplete_days_to_refetch(session, user_id, cached, today)
 
+        # A day last written before it ended is complete by that test and still wrong: its
+        # stress average is a morning's. Read it once more now that it is over.
+        window = settings.REFRESH_INCOMPLETE_DAYS
+        unfinished = await repository.unfinished_days(
+            session, user_id,
+            [iso for iso in cached if (today - _parse_iso(iso)).days <= window])
+        refetch_incomplete -= unfinished    # fresh values must win, not just fill nulls
+
         # Missing past days + today are fetched together in ONE threadpool hop
         # (PERF-04b), not a round trip per day.
         to_fetch = [d for d in dates
                     if not (d < today and d.isoformat() in cached)
-                    or d.isoformat() in refetch_incomplete]
+                    or d.isoformat() in refetch_incomplete
+                    or d.isoformat() in unfinished]
         fetched = await run_in_threadpool(_fetch_days, to_fetch) if to_fetch else {}
+        reread = {iso for iso in unfinished if (fetched.get(iso) or {}).get("has_data")}
+        for iso in unfinished:
+            fetched[iso] = _over_stored(cached[iso].model_dump(), fetched.get(iso) or {})
 
         daily: List[DailySummary] = []
         for d in dates:
@@ -779,6 +799,7 @@ async def build_payload_cached(
 
         new_activities = await repository.persist_payload(
             session, user_id, payload, act_pairs, merge_dates=refetch_incomplete)
+        await repository.touch_days(session, user_id, reread)
         await _flush_garmin_errors(session, user_id)   # OPS-05: record any endpoint failures
         await session.commit()
         _remember_payload(reuse_key, payload)

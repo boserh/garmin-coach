@@ -130,3 +130,48 @@ async def test_read_history_window_is_anchored_to_the_given_day(session):
     assert await repository.read_history(session, 7, days=30, today=anchor)
     assert await repository.read_history(
         session, 7, days=30, today=anchor + dt.timedelta(days=90)) == []
+
+
+async def test_a_day_saved_before_it_ended_is_read_once_more(session, monkeypatch):
+    """Stored at 8 am and "complete", so its night-only stress stayed as the whole day's."""
+    from sqlalchemy import update
+
+    from app.db.models import DailyMetric
+
+    today = dt.date.today()
+    yest = today - dt.timedelta(days=1)
+    iso, uid = yest.isoformat(), 41
+    await repository.upsert_daily(session, uid, DailySummary(
+        **{**_full(iso), "stress_avg": 14, "hrv_avg": 45}))
+    await session.flush()
+    await session.execute(update(DailyMetric).where(DailyMetric.user_id == uid).values(
+        updated_at=dt.datetime.combine(yest, dt.time(8)).astimezone(dt.timezone.utc)))
+    await session.commit()
+
+    asked = []
+
+    def fetch(dates):
+        asked.append([d.isoformat() for d in dates])
+        return {d.isoformat(): {**_full(d.isoformat()), "stress_avg": 31, "hrv_avg": None}
+                for d in dates}
+
+    monkeypatch.setattr(service, "login", lambda: None)
+    monkeypatch.setattr(service, "_fetch_days", fetch)
+    monkeypatch.setattr(service, "_activity_rows", lambda n: [])
+    monkeypatch.setattr(service, "fetch_planned", lambda n: [])
+    for _ in range(2):
+        service._recent_payload.clear()
+        await service.build_payload_cached(session, uid, days=2, activity_limit=1)
+
+    assert iso in asked[0] and iso not in asked[1]       # once, not on every report
+    session.expire_all()
+    row = (await repository.read_daily_metrics(session, uid, [iso]))[iso]
+    assert row.stress_avg == 31                          # the finished day wins
+    assert row.hrv_avg == 45                             # a field that failed to load is kept
+
+
+async def test_a_day_saved_after_it_ended_is_left_alone(session):
+    iso = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+    await repository.upsert_daily(session, 42, DailySummary(**_full(iso)))
+    await session.commit()
+    assert await repository.unfinished_days(session, 42, [iso]) == set()

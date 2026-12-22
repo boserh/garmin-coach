@@ -8,7 +8,7 @@ import datetime as dt
 import json
 from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -59,6 +59,38 @@ async def read_daily_metrics(
         )
     ).scalars().all()
     return {m.date: _to_summary(m) for m in rows}
+
+
+async def unfinished_days(session: AsyncSession, user_id: int, dates: List[str]) -> set:
+    """Which of these stored days were last written before the day itself was over.
+
+    Such a row looks complete but holds a morning's stress average as if it were the day's."""
+    if not dates:
+        return set()
+    rows = (await session.execute(
+        select(DailyMetric.date, DailyMetric.updated_at).where(
+            DailyMetric.user_id == user_id, DailyMetric.date.in_(dates))
+    )).all()
+    return {d for d, ts in rows if ts is not None and _local_date(ts).isoformat() <= d}
+
+
+def _local_date(ts: dt.datetime) -> dt.date:
+    """Stored timestamps are UTC (naive out of SQLite); daily rows are keyed by local date."""
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=dt.timezone.utc)
+    return ts.astimezone().date()
+
+
+async def touch_days(session: AsyncSession, user_id: int, dates) -> None:
+    """Record that these days were re-read, even when nothing in them changed (an UPDATE with
+    identical values writes no row, and the day would be fetched again on every build)."""
+    if dates:
+        await session.flush()
+        await session.execute(
+            update(DailyMetric)
+            .where(DailyMetric.user_id == user_id, DailyMetric.date.in_(list(dates)))
+            .values(updated_at=dt.datetime.now(dt.timezone.utc))
+            .execution_options(synchronize_session=False))
 
 
 async def list_activities(session: AsyncSession, user_id: int, n: int = 5) -> List[dict]:

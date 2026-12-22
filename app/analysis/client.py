@@ -29,31 +29,32 @@ PRICES = {
     # Anthropic list prices (platform.claude.com/docs/en/about-claude/models/overview),
     # $/1M in/out. Superseded models stay listed so an old id is never priced at zero.
     "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-opus-5-6":   (4.0, 20.0),
     "claude-opus-5-5":   (4.0, 20.0),
-    "claude-fable-5-2":  (8.0, 40.0),   # 2× Opus 5.5
+    "claude-fable-5-2":  (8.0, 40.0),   # 2× Opus 5.6
     "claude-sonnet-5":   (2.0, 10.0),
     "claude-sonnet-4-6": (3.0, 15.0),
     "claude-opus-4-8":   (5.0, 25.0),
     "claude-fable-5":    (10.0, 50.0),
 }
 SONNET_5_5 = "claude-sonnet-5-5"
-OPUS_5_5 = "claude-opus-5-5"
+OPUS_5_6 = "claude-opus-5-6"
 FABLE_5_2 = "claude-fable-5-2"
 
 MODEL_DAILY = SONNET_5_5       # daily report: small, mechanical → Sonnet
-MODEL_DEEP = OPUS_5_5        # deep-dive analysis: reasoning-heavy + rare → Opus
+MODEL_DEEP = OPUS_5_6        # deep-dive analysis: reasoning-heavy + rare → Opus
 MODEL_ASK = SONNET_5_5         # follow-up Q&A: cheap, grounded in recent reports
 MODEL_ACTIVITY = SONNET_5_5    # single-activity analysis (/activity)
 MODEL_DIGEST = SONNET_5_5      # weekly digest (EP-07): compact payload, once/week
 MODEL_COMPARE = SONNET_5_5     # compare-past-self (NF-06): narrate two windows, on request
-MODEL_WRAPPED = OPUS_5_5     # quarterly/yearly Wrapped (NF-07): one aesthetic longread, rare
+MODEL_WRAPPED = OPUS_5_6     # quarterly/yearly Wrapped (NF-07): one aesthetic longread, rare
 MODEL_INSIGHTS = SONNET_5_5    # correlation insight (NF-02): narrate found associations, monthly
 MODEL_INJURY = SONNET_5_5      # injury-radar advisory (NF-04): narrate signals, rare
 MODEL_HEALTH = SONNET_5_5      # health-alert advisory (EP-08): narrate recovery anomalies, rare
-MODEL_PLAN_GEN = OPUS_5_5    # plan generation default: reasoning-heavy + rare → Opus
+MODEL_PLAN_GEN = OPUS_5_6    # plan generation default: reasoning-heavy + rare → Opus
 MODEL_PLAN_GEN_ALT = FABLE_5_2 # alternative plan-gen engine (form toggle)
 MODEL_PLAN = SONNET_5_5        # plan edits (/plan <text>): small, mechanical → Sonnet
-MODEL_RACE = OPUS_5_5        # race pack (EP-05): reasoning-heavy synthesis, once per race
+MODEL_RACE = OPUS_5_6        # race pack (EP-05): reasoning-heavy synthesis, once per race
 MODEL_RACE_DEBRIEF = SONNET_5_5  # post-race debrief (NF-23): our engine did the maths, Sonnet
                                # only narrates it — ~$0.02, a few times a year
 MODEL_PROFILE = SONNET_5_5     # coach-memory weekly pass (EP-18 ph2): a small JSON delta,
@@ -73,7 +74,8 @@ def resolve_plan_model(slug: Optional[str]) -> str:
 # Models that think on every request: they reject ``thinking: disabled`` with a 400, and
 # effort is the only control over depth. Thinking counts toward ``max_tokens``, so a call on
 # one of these needs a budget with room for it on top of the reply itself.
-ALWAYS_THINKING = frozenset({OPUS_5_5, FABLE_5_2, "claude-fable-5"})
+ALWAYS_THINKING = frozenset({
+    OPUS_5_6, FABLE_5_2, "claude-opus-5-5", "claude-fable-5"})
 
 EFFORT_DEFAULT = "medium"
 EFFORT_PLAN = "high"         # plan generation: constraint-heavy and rare
