@@ -553,7 +553,8 @@ async def run_analysis(
             # Personal baselines (NF-01) — "today vs your norm" from the last ~90 days.
             from app import baselines
             history = await repository.read_history(session, user_id, days=baselines.WINDOW_DAYS)
-            norm = baselines.for_report(baselines.compute_baselines(history))
+            norm = baselines.for_report(baselines.compute_baselines(
+                baselines.without_partial_day(history, today_d)))
             # NF-31: heat/altitude acclimation from the same 90-day slice. The report hears
             # about it once per class change; the first reading is a silent baseline.
             from app import acclimation as acclim_mod
@@ -578,7 +579,7 @@ async def run_analysis(
             # warning channel of its own.
             from app import health
             health_report = health.detect(
-                history, min_history_days=settings.HEALTH_MIN_HISTORY_DAYS)
+                history, min_history_days=settings.HEALTH_MIN_HISTORY_DAYS, today=today_d)
             if health_report.actionable:
                 health_alerts = health.to_context(health_report)
             # Heat/duration fueling advisor (NF-11): only for TODAY's session (the ST-03
@@ -2142,7 +2143,7 @@ async def build_health_alerts(session, *, user_id: int):
 
     history = await repository.read_history(session, user_id, days=baselines.WINDOW_DAYS)
     return health.detect(
-        history, min_history_days=settings.HEALTH_MIN_HISTORY_DAYS
+        history, min_history_days=settings.HEALTH_MIN_HISTORY_DAYS, today=dt.date.today()
     )
 
 

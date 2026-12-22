@@ -522,7 +522,9 @@ gates user endpoints; `require_admin` gates `/ui` and `/admin/users`.
   `ActivityRecord.route_id` → `Route` (NF-33 — a fingerprint, never a stored track);
   `ActivityRecord.start_lat/start_lon` a COARSE start point (≈110 m, same precision as a
   route fingerprint) — the travel-aware weather location, never a track.
-- **DB as cache**: past days served from the DB; today always refetched.
+- **DB as cache**: past days served from the DB; today always refetched. A day last written
+  before it ended is re-read once afterwards (`repository.unfinished_days`), and today's
+  whole-day averages never reach the report (`baselines.without_partial_day`).
 - **Migrations**: `./venv/bin/python -m alembic upgrade head`. Add one after model
   changes: `./venv/bin/python -m alembic revision --autogenerate -m "msg"`. **On the Pi,
   never migrate without a rollback copy** — `scripts/migrate.py` is the one implementation
@@ -850,11 +852,11 @@ blocked. All limits at 0 restore the pre-OPS-11 behaviour.
 `/report` + morning + `/ask` + `/activity` + weekly digest + the post-race debrief
 (NF-23) + the weekly coach-memory pass (EP-18 ph2) → `claude-sonnet-5-5`.
 `/deep`, **plan generation** (`MODEL_PLAN_GEN`) and **race pack** (`MODEL_RACE`) →
-`claude-opus-5-5`. Plan **edits** stay Sonnet (`MODEL_PLAN`). Plan generation also
+`claude-opus-5-6`. Plan **edits** stay Sonnet (`MODEL_PLAN`). Plan generation also
 accepts **Fable** via setup-form toggle. Every call logs to `ReportLog` (tokens, cost,
-ok/error). `PRICES` ($/1M in/out): Sonnet 5.5 $2/$10, Opus 5.5 $4/$20, Fable 5.2 $8/$40.
+ok/error). `PRICES` ($/1M in/out): Sonnet 5.5 $2/$10, Opus 5.6 $4/$20, Fable 5.2 $8/$40.
 
-**Thinking is set in one place**, `client.thinking_kwargs`. Opus 5.5 and Fable 5.2 think on
+**Thinking is set in one place**, `client.thinking_kwargs`. Opus 5.6 and Fable 5.2 think on
 every request (`thinking: disabled` is a 400) and the thinking counts toward `max_tokens`, so
 their calls use `NARRATIVE_MAX_TOKENS`/`PLAN_GEN_MAX_TOKENS` and an effort level. Sonnet 5.5
 runs with `between_tools`, i.e. no thinking before the answer.

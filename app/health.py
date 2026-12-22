@@ -102,8 +102,11 @@ def detect(
     """Flag sustained recovery anomalies from a slice of daily rows (oldest-first, as
     ``repository.read_history`` returns them — ideally ~90 days so the personal bands are
     solid). ``min_history_days`` gates the cold start: under it we stay in a quiet
-    ``level="calibrating"`` mode and raise nothing (the AC). Pure; ``today`` is accepted for
-    symmetry/testing but unused. Returns a :class:`HealthReport`."""
+    ``level="calibrating"`` mode and raise nothing (the AC). Pure. With ``today``, that day's
+    unfinished stress is left out: a calm night would otherwise count as a calm day. Returns a
+    :class:`HealthReport`."""
+    if today is not None:
+        history = baselines.without_partial_day(history, today)
     days = _has_history(history)
     if days < min_history_days:
         return HealthReport(level="calibrating", history_days=days)

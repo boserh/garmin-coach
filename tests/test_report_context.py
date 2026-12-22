@@ -25,7 +25,7 @@ def test_one_point_outside_the_band_is_normal_and_brings_no_band():
     src = _norm("bb_charged", 45, [46, 57], recent=[46, 57])
     m = baselines.for_report(src)["metrics"]["bb_charged"]
     assert m["pos"] == m["pos_recent"] == "normal"
-    assert "band" not in m and "band" not in m["recent"]
+    assert not {"band", "p50", "recent"} & set(m)     # no median to compare with either
     assert src["metrics"]["bb_charged"]["pos"] == "low"      # the detectors' copy is untouched
 
 
@@ -86,3 +86,36 @@ async def test_the_forecast_reaches_the_analyst_only_with_a_run_ahead(session, m
 
 def test_an_announced_trip_is_not_proof_of_training():
     assert "Говори про навантаження відпустки ЛИШЕ з recorded" in prompts.AWAY_BLOCK
+
+
+def test_todays_half_day_stress_is_not_the_day():
+    """Live case: at 8 am the report compared a night's average (17) with a full-day norm
+    (22-28), called the body calm and withdrew the stress alert."""
+    days = [{"date": (TODAY - dt.timedelta(days=n)).isoformat(), "stress_avg": 25,
+             "hrv_avg": 45} for n in range(30, 1, -1)]
+    days += [{"date": "2026-12-20", "stress_avg": 32, "hrv_avg": 45},
+             {"date": "2026-12-21", "stress_avg": 17, "hrv_avg": 46}]
+    rows = baselines.without_partial_day(days, TODAY)
+    m = baselines.compute_baselines(rows)["metrics"]
+    assert (m["stress_avg"]["cur"], m["stress_avg"]["stale_days"]) == (32, 1)
+    assert m["hrv_avg"]["cur"] == 46 and "stale_days" not in m["hrv_avg"]
+    assert days[-1]["stress_avg"] == 17
+
+
+def test_the_raw_day_in_the_prompt_loses_it_too():
+    from app.analysis.cache import _as_dict
+
+    day = {"stress_avg": 17, "stress_max": 39, "bb_drained": 1, "hrv_avg": 45}
+    out = _as_dict({"daily": [{"date": "2026-12-21", **day}, {"date": "2026-12-20", **day}]},
+                   today="2026-12-21")["daily"]
+    assert out[0]["stress_avg"] is out[0]["stress_max"] is out[0]["bb_drained"] is None
+    assert out[0]["hrv_avg"] == 45 and out[1]["stress_avg"] == 17
+
+
+def test_the_health_detector_ignores_todays_unfinished_stress():
+    from app import health
+
+    rows = [{"date": (TODAY - dt.timedelta(days=n)).isoformat(), "stress_avg": v}
+            for n, v in zip(range(30, -1, -1), [25] * 27 + [40, 40, 40, 90])]
+    report = health.detect(rows, today=TODAY)
+    assert "3 з останніх 6 днів" in report.alerts[0].detail
