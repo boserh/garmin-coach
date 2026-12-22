@@ -60,6 +60,7 @@ from app.analysis.client import (
     _send,
     _status_error,
     thinking_kwargs,
+    token_budget,
 )
 from app.analysis.dump import dump_request
 from app.analysis.plans import _days_to_target, _recent_compliance
@@ -308,7 +309,7 @@ def analyze_with_stats(
     :func:`run_analysis` fronts it with the shared ``llm_cache`` get/put.
     """
     model = MODEL_DEEP if deep else MODEL_DAILY
-    max_tokens = NARRATIVE_MAX_TOKENS if deep else 2000
+    max_tokens = token_budget(model, NARRATIVE_MAX_TOKENS if deep else 2000)
     kind = kind or ("deep" if deep else "report")
     today_iso = today or dt.date.today().isoformat()
     data = _labelled_data(_as_dict(payload, today=today_iso), today_iso)
@@ -1302,13 +1303,14 @@ def analyze_activity_with_stats(
     day = daterel.label(activity_data.get("date"), today_iso)
     if day:
         user_content["activity_day"] = day
+    max_tokens = token_budget(model, 1500)
     dump_request(kind="activity", model=model, system=SYSTEM_ACTIVITY,
-                 user_content=user_content, max_tokens=1500)
+                 user_content=user_content, max_tokens=max_tokens)
     try:
         from anthropic import APIConnectionError, APIStatusError
 
         msg = _send(_get_client(api_key), dict(
-            model=model, max_tokens=1500, system=SYSTEM_ACTIVITY,
+            model=model, max_tokens=max_tokens, system=SYSTEM_ACTIVITY,
             **thinking_kwargs(model),
             messages=[{"role": "user",
                        "content": json.dumps(user_content, ensure_ascii=False)}],

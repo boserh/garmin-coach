@@ -61,7 +61,35 @@ def test_deep_gets_room_to_think_and_the_daily_report_stays_small(messages):
     deep, daily = (kw for _, kw in messages.sent)
     assert deep["model"] == client.OPUS_5_6 and "thinking" not in deep
     assert deep["max_tokens"] == client.NARRATIVE_MAX_TOKENS
-    assert daily["thinking"] == {"type": "between_tools"} and daily["max_tokens"] == 2000
+    assert daily["model"] == client.SONNET_5_6 and "thinking" not in daily
+    assert daily["extra_body"] == {"output_config": {"effort": "low"}}
+    assert daily["max_tokens"] == 2000 + client.SONNET_THINKING_TOKENS
+
+
+def test_every_sonnet_path_leaves_room_to_think(messages):
+    """A 600-token budget would be spent on thinking and the reply would come back empty."""
+    m, room = client.SONNET_5_6, client.SONNET_THINKING_TOKENS
+    client._complete(m, "s", {}, "health", "k", 600)
+    client._complete_tools(m, "s", [], [], "k", 2000)
+    client._complete_vision(m, "s", "ocr", [("image/png", "aGk=")], "k", 4096)
+    reports.analyze_activity_with_stats({"type": "running"}, "k")
+    sent = [kw["max_tokens"] for _, kw in messages.sent]
+    assert sent == [600 + room, 2000 + room, 4096 + room, 1500 + room]
+    assert all("thinking" not in kw and kw["extra_body"] for _, kw in messages.sent)
+
+
+def test_rolling_back_to_sonnet_5_5_needs_only_the_model_name(messages):
+    client._complete(client.SONNET_5_5, "s", {}, "health", "k", 600)
+    kw = messages.sent[0][1]
+    assert kw["thinking"] == {"type": "between_tools"} and kw["max_tokens"] == 600
+
+
+def test_a_reply_that_opens_with_a_thinking_block_is_still_read(messages, monkeypatch):
+    msg = _final("звіт")
+    msg.content.insert(0, SimpleNamespace(type="thinking", thinking="", signature="x"))
+    monkeypatch.setattr(messages, "create", lambda **kw: msg)
+    assert client._complete(client.SONNET_5_6, "s", {}, "health", "k", 600)[0] == "звіт"
+    assert reports.analyze_with_stats({}, "q", today="2026-12-21")[0] == "звіт"
 
 
 def test_a_big_budget_is_streamed_even_with_nobody_watching(messages):

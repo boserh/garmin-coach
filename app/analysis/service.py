@@ -61,6 +61,7 @@ from app.analysis.client import (  # noqa: F401
     PLAN_GEN_MODELS,
     PRICES,
     SONNET_5_5,
+    SONNET_5_6,
     AnalystError,
     CallStats,
     _clients,
