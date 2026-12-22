@@ -13,7 +13,7 @@ import pathlib
 import pytest
 
 from app.analysis import budget
-from app.analysis.client import SONNET_5_5, AnalystError, _run_claude
+from app.analysis.client import SONNET_5_6, AnalystError, _run_claude
 from app.core.config import settings
 from app.db.models import ReportLog, User
 
@@ -36,7 +36,7 @@ async def _user(session, tz: str = "Europe/Warsaw") -> User:
 
 async def _spend(session, user_id: int, usd: float, *, when=None, cached: bool = False):
     session.add(ReportLog(
-        user_id=user_id, kind="report", model=SONNET_5_5, cost_usd=usd, cached=cached,
+        user_id=user_id, kind="report", model=SONNET_5_6, cost_usd=usd, cached=cached,
         created_at=when or dt.datetime.now(dt.timezone.utc),
     ))
     await session.commit()
@@ -218,7 +218,7 @@ async def test_cache_hit_is_neither_counted_nor_blocked(session, monkeypatch):
         raise AssertionError("cache hit must not reach Claude")
 
     text = await _run_cached_narration(
-        session, user_id=u.id, kind="report", model=SONNET_5_5, context={},
+        session, user_id=u.id, kind="report", model=SONNET_5_6, context={},
         cache_key="k-cached", with_stats_fn=_must_not_run, question="q",
     )
     assert text == "старий звіт"

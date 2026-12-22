@@ -28,6 +28,7 @@ warnings.filterwarnings("ignore", message="urllib3 v2 only supports OpenSSL")
 PRICES = {
     # Anthropic list prices (platform.claude.com/docs/en/about-claude/models/overview),
     # $/1M in/out. Superseded models stay listed so an old id is never priced at zero.
+    "claude-sonnet-5-6": (2.0, 10.0),
     "claude-sonnet-5-5": (2.0, 10.0),
     "claude-opus-5-6":   (4.0, 20.0),
     "claude-opus-5-5":   (4.0, 20.0),
@@ -37,31 +38,32 @@ PRICES = {
     "claude-opus-4-8":   (5.0, 25.0),
     "claude-fable-5":    (10.0, 50.0),
 }
-SONNET_5_5 = "claude-sonnet-5-5"
+SONNET_5_6 = "claude-sonnet-5-6"
+SONNET_5_5 = "claude-sonnet-5-5"   # the rollback: point the MODEL_* lines back at it
 OPUS_5_6 = "claude-opus-5-6"
 FABLE_5_2 = "claude-fable-5-2"
 
-MODEL_DAILY = SONNET_5_5       # daily report: small, mechanical → Sonnet
+MODEL_DAILY = SONNET_5_6       # daily report: small, mechanical → Sonnet
 MODEL_DEEP = OPUS_5_6        # deep-dive analysis: reasoning-heavy + rare → Opus
-MODEL_ASK = SONNET_5_5         # follow-up Q&A: cheap, grounded in recent reports
-MODEL_ACTIVITY = SONNET_5_5    # single-activity analysis (/activity)
-MODEL_DIGEST = SONNET_5_5      # weekly digest (EP-07): compact payload, once/week
-MODEL_COMPARE = SONNET_5_5     # compare-past-self (NF-06): narrate two windows, on request
+MODEL_ASK = SONNET_5_6         # follow-up Q&A: cheap, grounded in recent reports
+MODEL_ACTIVITY = SONNET_5_6    # single-activity analysis (/activity)
+MODEL_DIGEST = SONNET_5_6      # weekly digest (EP-07): compact payload, once/week
+MODEL_COMPARE = SONNET_5_6     # compare-past-self (NF-06): narrate two windows, on request
 MODEL_WRAPPED = OPUS_5_6     # quarterly/yearly Wrapped (NF-07): one aesthetic longread, rare
-MODEL_INSIGHTS = SONNET_5_5    # correlation insight (NF-02): narrate found associations, monthly
-MODEL_INJURY = SONNET_5_5      # injury-radar advisory (NF-04): narrate signals, rare
-MODEL_HEALTH = SONNET_5_5      # health-alert advisory (EP-08): narrate recovery anomalies, rare
+MODEL_INSIGHTS = SONNET_5_6    # correlation insight (NF-02): narrate found associations, monthly
+MODEL_INJURY = SONNET_5_6      # injury-radar advisory (NF-04): narrate signals, rare
+MODEL_HEALTH = SONNET_5_6      # health-alert advisory (EP-08): narrate recovery anomalies, rare
 MODEL_PLAN_GEN = OPUS_5_6    # plan generation default: reasoning-heavy + rare → Opus
 MODEL_PLAN_GEN_ALT = FABLE_5_2 # alternative plan-gen engine (form toggle)
-MODEL_PLAN = SONNET_5_5        # plan edits (/plan <text>): small, mechanical → Sonnet
+MODEL_PLAN = SONNET_5_6        # plan edits (/plan <text>): small, mechanical → Sonnet
 MODEL_RACE = OPUS_5_6        # race pack (EP-05): reasoning-heavy synthesis, once per race
-MODEL_RACE_DEBRIEF = SONNET_5_5  # post-race debrief (NF-23): our engine did the maths, Sonnet
+MODEL_RACE_DEBRIEF = SONNET_5_6  # post-race debrief (NF-23): our engine did the maths, Sonnet
                                # only narrates it — ~$0.02, a few times a year
-MODEL_PROFILE = SONNET_5_5     # coach-memory weekly pass (EP-18 ph2): a small JSON delta,
+MODEL_PROFILE = SONNET_5_6     # coach-memory weekly pass (EP-18 ph2): a small JSON delta,
                              # once a week — ~$0.03/month
-MODEL_CHECKUP = SONNET_5_5     # health-checkup interpretation: small, on explicit user request
-MODEL_SUPPLEMENTS = SONNET_5_5 # supplement → lab-monitoring advice: small, on explicit user request
-MODEL_CHECKUP_OCR = SONNET_5_5 # lab-report photo/PDF → structured checkup: vision, on upload
+MODEL_CHECKUP = SONNET_5_6     # health-checkup interpretation: small, on explicit user request
+MODEL_SUPPLEMENTS = SONNET_5_6 # supplement → lab-monitoring advice: small, on explicit user request
+MODEL_CHECKUP_OCR = SONNET_5_6 # lab-report photo/PDF → structured checkup: vision, on upload
 
 # Which models the plan-setup form may pick from, keyed by the form's short slug.
 PLAN_GEN_MODELS = {"opus": MODEL_PLAN_GEN, "fable": MODEL_PLAN_GEN_ALT}
@@ -75,7 +77,7 @@ def resolve_plan_model(slug: Optional[str]) -> str:
 # effort is the only control over depth. Thinking counts toward ``max_tokens``, so a call on
 # one of these needs a budget with room for it on top of the reply itself.
 ALWAYS_THINKING = frozenset({
-    OPUS_5_6, FABLE_5_2, "claude-opus-5-5", "claude-fable-5"})
+    SONNET_5_6, OPUS_5_6, FABLE_5_2, "claude-opus-5-5", "claude-fable-5"})
 
 EFFORT_DEFAULT = "medium"
 EFFORT_PLAN = "high"         # plan generation: constraint-heavy and rare
@@ -88,19 +90,32 @@ PLAN_GEN_MAX_TOKENS = 32000  # a whole program as JSON, plus the thinking behind
 STREAM_ABOVE_TOKENS = 20000
 
 
+# Room added on top of a Sonnet call's reply budget for the thinking 5.6 cannot switch off.
+# The budgets at the call sites stay what they always were: the size of the reply.
+SONNET_THINKING_TOKENS = 8000
+EFFORT_SONNET = "low"        # these calls narrate numbers we already computed
+
+
 def thinking_kwargs(model: str, effort: str = EFFORT_DEFAULT) -> dict:
     """The thinking/effort part of a request, which every model generation spells its own way.
 
-    Sonnet calls here narrate numbers we already computed, on small ``max_tokens`` budgets
-    that thinking would eat, so they run without it: ``between_tools`` on Sonnet 5.5
-    (which rejects ``disabled``), ``disabled`` on older models. Always-thinking models get an
-    effort level instead. It travels in ``extra_body`` because a deploy does not upgrade
-    packages, and an older SDK rejects an unknown ``output_config`` argument."""
+    Always-thinking models get an effort level; Sonnet 5.6 is one of them and always runs on
+    ``low``. Earlier Sonnets run without thinking: ``between_tools`` on 5.5 (which rejects
+    ``disabled``), ``disabled`` before it. Effort travels in ``extra_body`` because a deploy
+    does not upgrade packages, and an older SDK rejects an unknown ``output_config``."""
+    if model == SONNET_5_6:
+        effort = EFFORT_SONNET
     if model in ALWAYS_THINKING:
         return {"extra_body": {"output_config": {"effort": effort}}}
     if model == SONNET_5_5:
         return {"thinking": {"type": "between_tools"}}
     return {"thinking": {"type": "disabled"}}
+
+
+def token_budget(model: str, reply_tokens: int) -> int:
+    """``max_tokens`` for a reply of up to ``reply_tokens``: on Sonnet 5.6 thinking spends the
+    same budget, and a 600-token advisory would come back empty."""
+    return reply_tokens + (SONNET_THINKING_TOKENS if model == SONNET_5_6 else 0)
 
 
 class AnalystError(Exception):
@@ -236,6 +251,7 @@ def _complete(model: str, system: str, user_content: dict, kind: str,
 
     from app.analysis import budget
 
+    max_tokens = token_budget(model, max_tokens)
     budget.check_call_estimate(
         model, system, budget.payload_text(user_content), max_tokens)
     kwargs = dict(
@@ -290,6 +306,7 @@ def _complete_vision(
 
     # An uploaded page costs roughly this many input tokens regardless of its base64 size,
     # so the estimate counts pages, not bytes (see budget.estimate_call_usd).
+    max_tokens = token_budget(model, max_tokens)
     budget.check_call_estimate(
         model, system, "", max_tokens, extra_input_tokens=2000 * len(files))
     content = [
@@ -360,6 +377,7 @@ def _complete_tools(
 
     # The agent loop grows ``messages`` every round, so the estimate rises with it — an
     # /ask that keeps calling tools trips the per-call ceiling before it trips the monthly.
+    max_tokens = token_budget(model, max_tokens)
     budget.check_call_estimate(
         model, system, budget.payload_text(messages) + budget.payload_text(tools),
         max_tokens)
