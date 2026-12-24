@@ -114,7 +114,6 @@ def test_summary_lists_signals_and_is_non_medical():
         rows[i]["hrv_avg"] = 40.0
     text = health.summary(health.detect(rows))
     assert "HRV" in text
-    assert "лікаря" in text          # the non-medical escalation line
 
 
 def test_to_context_shape():
@@ -307,3 +306,26 @@ async def test_run_analysis_omits_health_alerts_on_deep(session, monkeypatch):
     await service.run_analysis(session, _ST10_PAYLOAD, user_id=U1, question="q", deep=True)
 
     assert captured["health_alerts"] is None
+
+
+def test_stress_and_hrv_alone_never_bring_up_a_doctor():
+    """Live case: a few stressful days came with advice about chest pain and fainting."""
+    rows = _healthy(30) + [_row(30 + i, stress_avg=60.0, hrv_avg=30.0) for i in range(6)]
+    report = health.detect(rows)
+    assert {a.kind for a in report.alerts} == {"stress_high", "hrv_low"}
+    assert not report.see_doctor and "see_doctor" not in health.to_context(report)
+    assert "лікар" not in health.summary(report)
+
+
+def test_a_resting_hr_up_most_of_the_week_does():
+    rows = _healthy(30) + [_row(30 + i, resting_hr=65.0) for i in range(6)]
+    report = health.detect(rows)
+    assert health.to_context(report)["see_doctor"] is True
+    assert "лікар" in health.summary(report)
+
+
+def test_the_prompt_ties_the_doctor_line_to_the_flag():
+    from app.analysis.prompts import SYSTEM_HEALTH
+
+    assert "ЛИШЕ якщо у вхідних даних є see_doctor: true" in SYSTEM_HEALTH
+    assert "коли до лікаря" not in SYSTEM_HEALTH

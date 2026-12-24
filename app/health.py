@@ -64,6 +64,13 @@ class HealthReport:
     def actionable(self) -> bool:
         return self.level == "alert" and bool(self.alerts)
 
+    @property
+    def see_doctor(self) -> bool:
+        """Whether a doctor belongs in the message at all. Only a resting HR that stays up for
+        most of the week, the one signal here that points at illness. A few stressful days or
+        short nights are not a medical matter, and a warning on every alert gets ignored."""
+        return any(a.kind == "rhr_up" and a.severity >= 2 for a in self.alerts)
+
 
 def _recent(history: List[dict], key: str, window: int) -> List[float]:
     """The last ``window`` days' non-null values for ``key`` (oldest-first order preserved)."""
@@ -181,7 +188,8 @@ def summary(report: HealthReport) -> str:
     lines.append("")
     # One consolidated piece of advice (the highest-severity alert's), to avoid a wall of text.
     lines.append(report.alerts[0].advice)
-    lines.append("Це не діагноз — якщо стан не покращується, звернись до лікаря.")
+    if report.see_doctor:
+        lines.append("Це не діагноз, але якщо пульс не знизиться, покажись лікарю.")
     return "\n".join(lines)
 
 
@@ -191,4 +199,5 @@ def to_context(report: HealthReport) -> dict:
         "level": report.level,
         "alerts": [{"kind": a.kind, "severity": a.severity, "detail": a.detail}
                    for a in report.alerts],
+        **({"see_doctor": True} if report.see_doctor else {}),
     }
